@@ -1,6 +1,7 @@
 out/
 node_modules/
 *.vsix
+*-bundle.zip
 .vscode-test/
 target/
 muleguard-maven-plugin/target/
