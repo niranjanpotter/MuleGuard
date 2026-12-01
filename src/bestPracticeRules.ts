@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { getResolvedConfig, isSafeSecretExpression, ResolvedMuleGuardConfig } from './config';
 import { findTagEnd, MuleFlow } from './diagnostics';
-import { WorkspaceIndex } from './workspaceIndex';
+import { getAppIndexForUri, resolveAppFlowRef, WorkspaceIndex } from './workspaceIndex';
 
 export enum BPRuleCode {
   FlowNameNotKebab = 'BP-01',
@@ -132,14 +132,14 @@ function checkKebabCaseNames(
   }).filter((r): r is RegExp => r !== null);
 
   const patterns: { regex: RegExp; code: BPRuleCode; label: string }[] = [
-    { regex: /<flow\s+[^>]*?(?<![\w:-])name\s*=\s*"([^"]*)"/gi, code: BPRuleCode.FlowNameNotKebab, label: 'Flow' },
-    { regex: /<sub-flow\s+[^>]*?(?<![\w:-])name\s*=\s*"([^"]*)"/gi, code: BPRuleCode.SubFlowNameNotKebab, label: 'Sub-flow' },
+    { regex: /<flow\s+[^>]*?(?<![\w:-])name\s*=\s*(["'])([^"']*)\1/gi, code: BPRuleCode.FlowNameNotKebab, label: 'Flow' },
+    { regex: /<sub-flow\s+[^>]*?(?<![\w:-])name\s*=\s*(["'])([^"']*)\1/gi, code: BPRuleCode.SubFlowNameNotKebab, label: 'Sub-flow' },
   ];
 
   for (const { regex, code, label } of patterns) {
     let m: RegExpExecArray | null;
     while ((m = regex.exec(maskedText)) !== null) {
-      const name = m[1];
+      const name = m[2];
       if (code === BPRuleCode.FlowNameNotKebab && ignoreRegexes.some((rx) => rx.test(name))) {
         continue;
       }
@@ -365,51 +365,96 @@ function checkBrokenFlowRef(
   index: WorkspaceIndex | undefined,
   diagnostics: vscode.Diagnostic[],
 ): void {
-  // Collect all flow and sub-flow names defined in the file as fallback
+  const cfg = getResolvedConfig(document.uri);
+  const appIndex = getAppIndexForUri(index, document.uri);
+
+  // Collect all flow and sub-flow names defined in this single file as local fallback
   const definedNames = new Set<string>();
   for (const f of flows) {
     if (f.name) { definedNames.add(f.name); }
   }
-  const subFlowRegex = /<sub-flow\s+[^>]*?(?<![\w:-])name\s*=\s*"([^"]*)"/gi;
+  const subFlowRegex = /<sub-flow\s+[^>]*?(?<![\w:-])name\s*=\s*(["'])([^"']*)\1/gi;
   let sm: RegExpExecArray | null;
   while ((sm = subFlowRegex.exec(maskedText)) !== null) {
-    definedNames.add(sm[1]);
+    definedNames.add(sm[2]);
   }
 
-  // Find all flow-ref usages using boundary that excludes doc:name
-  const flowRefRegex = /<flow-ref\s+[^>]*?(?<![\w:-])name\s*=\s*"([^"]*)"/gi;
+  const flowRefRegex = /<flow-ref\s+[^>]*?(?<![\w:-])name\s*=\s*(["'])([^"']*)\1/gi;
   let m: RegExpExecArray | null;
   while ((m = flowRefRegex.exec(maskedText)) !== null) {
-    const refName = m[1].trim();
-    if (!refName || refName.startsWith('#[')) {
+    const refName = m[2].trim();
+    if (!refName) {
       continue;
     }
 
-    const existsInWorkspace = index ? index.flows.has(refName) : false;
-    const existsInFile = definedNames.has(refName);
-
-    if (index && index.flows.size > 0) {
-      if (!existsInWorkspace && !existsInFile) {
-        diagnostics.push(
-          makeDiag(
-            document,
-            m.index,
-            m[0].length,
-            `MuleGuard: flow-ref target "${refName}" is not defined in src/main/mule`,
-            BPRuleCode.BrokenFlowRef,
-          ),
-        );
-      }
-    } else if (!existsInFile) {
+    if (refName.startsWith('#[') || /\$\{[^}]+\}/.test(refName)) {
       diagnostics.push(
         makeDiag(
           document,
           m.index,
           m[0].length,
-          `MuleGuard: flow-ref references "${refName}" which is not defined in this file`,
+          `MuleGuard: Dynamic flow-ref target "${refName}" cannot be statically verified (unknown at compile time)`,
           BPRuleCode.BrokenFlowRef,
+          vscode.DiagnosticSeverity.Information,
         ),
       );
+      continue;
+    }
+
+    if (appIndex) {
+      const provenance = resolveAppFlowRef(appIndex, refName, cfg.externalSymbols);
+      if (provenance.state === 'local' || provenance.state === 'dependency' || provenance.state === 'declared-external') {
+        continue;
+      }
+      if (provenance.state === 'ambiguous') {
+        const candidateStr = (provenance.candidates ?? []).map((c) => c.file).join(', ');
+        diagnostics.push(
+          makeDiag(
+            document,
+            m.index,
+            m[0].length,
+            `MuleGuard: Ambiguous flow-ref target "${refName}" found in multiple locations (${candidateStr})`,
+            BPRuleCode.BrokenFlowRef,
+          ),
+        );
+      } else if (provenance.state === 'unknown') {
+        diagnostics.push(
+          makeDiag(
+            document,
+            m.index,
+            m[0].length,
+            `MuleGuard: flow-ref "${refName}" could not be verified — ${provenance.reason ?? 'dependency unavailable locally'}`,
+            BPRuleCode.BrokenFlowRef,
+            vscode.DiagnosticSeverity.Information,
+          ),
+        );
+      } else {
+        diagnostics.push(
+          makeDiag(
+            document,
+            m.index,
+            m[0].length,
+            `MuleGuard: flow-ref target "${refName}" is missing from application sources and inspected dependencies`,
+            BPRuleCode.BrokenFlowRef,
+          ),
+        );
+      }
+    } else if (!definedNames.has(refName)) {
+      // Single-file fallback when no AppIndex was built yet
+      const externalMatch = cfg.externalSymbols.some(
+        (ex) => ex.name === refName && (ex.kind === 'flow' || ex.kind === 'sub-flow')
+      );
+      if (!externalMatch) {
+        diagnostics.push(
+          makeDiag(
+            document,
+            m.index,
+            m[0].length,
+            `MuleGuard: flow-ref references "${refName}" which is not defined in this file`,
+            BPRuleCode.BrokenFlowRef,
+          ),
+        );
+      }
     }
   }
 }

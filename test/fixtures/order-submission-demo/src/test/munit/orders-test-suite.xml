@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:munit="http://www.mulesoft.org/schema/mule/munit"
+      xmlns:munit-tools="http://www.mulesoft.org/schema/mule/munit-tools">
+  <munit:config name="orders-test-suite.xml"/>
+  <munit:test name="submit-order-success-test">
+    <munit:execution>
+      <flow-ref name="post:\orders:orders-api-config"/>
+    </munit:execution>
+    <munit:validation>
+      <munit-tools:assert-that expression="#[payload.orderId]" is="#[MunitTools::notNullValue()]"/>
+    </munit:validation>
+  </munit:test>
+</mule>

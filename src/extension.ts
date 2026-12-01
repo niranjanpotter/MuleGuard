@@ -1,29 +1,57 @@
+import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { AiExplanationPanel } from './ai/aiPanel';
+import {
+  configureAiProvider,
+  explainContextWithAi,
+  explainFindingWithAi,
+  explainTransformationWithAi,
+  extractDataWeaveContextAtCursor,
+  proposeAiFixWithPreview,
+  reviewSelectionWithAi,
+  summarizeReviewWithAi,
+  suggestMissingTestsWithAi,
+} from './ai/aiReviewService';
 import { runGenerateBadgeCommand } from './badgeGenerator';
 import { createBaseline, invalidateBaselineCache } from './baseline';
-import { executeCodeReviewWorkflow } from './codeReviewEngine';
-import { invalidateConfigCache } from './config';
+import { detectMuleAppRoot, executeCodeReviewWorkflow } from './codeReviewEngine';
+import {
+  buildWorkspaceExcludeGlob,
+  getResolvedConfig,
+  invalidateConfigCache,
+} from './config';
+import { DataWeaveHoverProvider, DATAWEAVE_SELECTOR } from './dataweaveHoverProvider';
+import { explainDataWeaveFile } from './dataweaveExplainer';
 import {
   isEnabled,
   isScannableDocument,
   scanDocument,
   scanWorkspace,
+  WorkspaceScanSummary,
 } from './diagnostics';
-import { MuleGuardFixProvider, fixAllInDocument } from './fixProvider';
+import { ExecutiveReviewPanel } from './executiveReview';
+import {
+  fixAllAcrossDocuments,
+  fixAllInDocument,
+  MuleGuardFixProvider,
+} from './fixProvider';
+import { executeGenerateFlowDiagramCommand } from './flowDiagramGenerator';
 import { runGenerateFlowDocsCommand } from './flowDocGenerator';
 import { compareDwlAcrossEnvironments, FlowExplorerProvider } from './flowExplorer';
 import { FlowVisualizerPanel } from './flowVisualizer';
 import { MuleGuardHoverProvider, MULE_XML_SELECTOR } from './hoverProvider';
-import { DataWeaveHoverProvider, DATAWEAVE_SELECTOR } from './dataweaveHoverProvider';
-import { explainDataWeaveFile } from './dataweaveExplainer';
-import { ExecutiveReviewPanel } from './executiveReview';
+import { executeReviewChangesCommand } from './reviewChanges';
 import { calculateComplexityMetrics, compareEnvConfigs, runSecretScanner } from './tooling';
-import { scheduleIndexRebuild } from './workspaceIndex';
+import {
+  discoverMuleAppRoots,
+  invalidateWorkspaceIndex,
+  scheduleIndexRebuild,
+} from './workspaceIndex';
 
 const CHANGE_DEBOUNCE_MS = 250;
 const WORKSPACE_EXCLUDE_GLOB =
-  '{**/node_modules/**,**/target/**,**/out/**,**/dist/**,**/.git/**}';
+  '{**/src/test/**,**/node_modules/**,**/target/**,**/out/**,**/dist/**,**/.git/**}';
 
 interface IssueSummary {
   total: number;
@@ -112,13 +140,47 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
-  const runWorkspaceScan = async (): Promise<{
-    filesScanned: number;
-    totalIssues: number;
-  }> => {
-    const result = await scanWorkspace(diagnosticCollection);
-    updateStatusBar();
-    return result;
+  const surfaceScanErrors = (result: WorkspaceScanSummary): void => {
+    const cfg = getResolvedConfig();
+    const allErrors = [...result.errors];
+    if (cfg.configError) {
+      allErrors.unshift(cfg.configError);
+    }
+    if (allErrors.length > 0) {
+      void vscode.window.showWarningMessage(
+        `MuleGuard noticed ${allErrors.length} configuration/scan warning(s): ${allErrors[0]}`
+      );
+    }
+  };
+
+  const runWorkspaceScan = async (showProgress = false): Promise<WorkspaceScanSummary> => {
+    const execScan = async (token?: vscode.CancellationToken): Promise<WorkspaceScanSummary> => {
+      const result = await scanWorkspace(diagnosticCollection, token);
+      updateStatusBar();
+      surfaceScanErrors(result);
+      return result;
+    };
+
+    if (!showProgress) {
+      return execScan();
+    }
+
+    return vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: 'MuleGuard: Scanning Mule workspace...',
+        cancellable: true,
+      },
+      async (_progress, token) => execScan(token)
+    );
+  };
+
+  const triggerIndexRefreshAndRescan = (): void => {
+    invalidateWorkspaceIndex();
+    scheduleIndexRebuild(() => {
+      scanOpenDocuments();
+      updateStatusBar();
+    });
   };
 
   const onOpenDisposable = vscode.workspace.onDidOpenTextDocument((document) => {
@@ -127,17 +189,21 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const onSaveDisposable = vscode.workspace.onDidSaveTextDocument((document) => {
     clearPendingTimer(document.uri);
-    if (document.fileName.toLowerCase().endsWith('.xml')) {
-      scheduleIndexRebuild(() => {
-        scanOpenDocuments();
-        updateStatusBar();
-      });
+    const lower = document.fileName.toLowerCase();
+    if (lower.endsWith('.xml') || path.basename(lower) === 'pom.xml') {
+      triggerIndexRefreshAndRescan();
     }
     scanAndRefresh(document);
   });
 
   const onChangeDisposable = vscode.workspace.onDidChangeTextDocument((event) => {
-    if (event.contentChanges.length === 0 || !isScannableDocument(event.document)) {
+    if (event.contentChanges.length === 0) {
+      return;
+    }
+
+    AiExplanationPanel.currentPanel?.markStaleIfMatching(event.document.uri.fsPath);
+
+    if (!isScannableDocument(event.document)) {
       return;
     }
 
@@ -150,12 +216,37 @@ export function activate(context: vscode.ExtensionContext): void {
     debounceTimers.set(key, timer);
   });
 
+  const onCreateDisposable = vscode.workspace.onDidCreateFiles((event) => {
+    if (
+      event.files.some((u) => {
+        const lower = u.fsPath.toLowerCase();
+        return lower.endsWith('.xml') || path.basename(lower) === 'pom.xml';
+      })
+    ) {
+      triggerIndexRefreshAndRescan();
+    }
+  });
+
+  const onRenameDisposable = vscode.workspace.onDidRenameFiles((event) => {
+    for (const f of event.files) {
+      clearPendingTimer(f.oldUri);
+      diagnosticCollection.delete(f.oldUri);
+    }
+    triggerIndexRefreshAndRescan();
+  });
+
   const onDeleteDisposable = vscode.workspace.onDidDeleteFiles((event) => {
     for (const uri of event.files) {
       clearPendingTimer(uri);
       diagnosticCollection.delete(uri);
     }
-    updateStatusBar();
+    triggerIndexRefreshAndRescan();
+  });
+
+  const onFoldersDisposable = vscode.workspace.onDidChangeWorkspaceFolders(() => {
+    invalidateConfigCache();
+    invalidateBaselineCache();
+    triggerIndexRefreshAndRescan();
   });
 
   const onConfigDisposable = vscode.workspace.onDidChangeConfiguration((event) => {
@@ -165,6 +256,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     invalidateConfigCache();
     invalidateBaselineCache();
+    invalidateWorkspaceIndex();
 
     if (!isEnabled()) {
       clearAllTimers();
@@ -175,24 +267,29 @@ export function activate(context: vscode.ExtensionContext): void {
 
     scanOpenDocuments();
     updateStatusBar();
-    void runWorkspaceScan().catch((error) => {
+    void runWorkspaceScan(false).catch((error) => {
       console.error('[MuleGuard Pro] Workspace scan after config change failed:', error);
     });
   });
 
-  const configWatcher = vscode.workspace.createFileSystemWatcher('**/{.muleguard.json,.muleguard-baseline.json}');
-  const handleMetaChange = (): void => {
+  const metaWatcher = vscode.workspace.createFileSystemWatcher(
+    '**/{pom.xml,.muleguard.json,.muleguard-baseline.json}'
+  );
+  const handleMetaChange = (uri: vscode.Uri): void => {
     invalidateConfigCache();
     invalidateBaselineCache();
+    if (path.basename(uri.fsPath).toLowerCase() === 'pom.xml') {
+      invalidateWorkspaceIndex();
+    }
     if (isEnabled()) {
-      void runWorkspaceScan().catch((error) => {
-        console.error('[MuleGuard Pro] Rescan after config/baseline change failed:', error);
+      void runWorkspaceScan(false).catch((error) => {
+        console.error('[MuleGuard Pro] Rescan after project metadata change failed:', error);
       });
     }
   };
-  configWatcher.onDidChange(handleMetaChange);
-  configWatcher.onDidCreate(handleMetaChange);
-  configWatcher.onDidDelete(handleMetaChange);
+  metaWatcher.onDidChange(handleMetaChange);
+  metaWatcher.onDidCreate(handleMetaChange);
+  metaWatcher.onDidDelete(handleMetaChange);
 
   const codeActionsDisposable = vscode.languages.registerCodeActionsProvider(
     [
@@ -219,10 +316,34 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      const { filesScanned, totalIssues } = await runWorkspaceScan();
+      const result = await runWorkspaceScan(true);
+      if (result.cancelled) {
+        void vscode.window.showInformationMessage(
+          `MuleGuard Pro: Scan cancelled after ${result.filesScanned} file(s).`
+        );
+        return;
+      }
       void vscode.window.showInformationMessage(
-        `MuleGuard Pro: Scanned ${filesScanned} file(s) — ${totalIssues} issue(s) found.`
+        `MuleGuard Pro: Scanned ${result.filesScanned} file(s) — ${result.totalIssues} issue(s) found.`
       );
+    }
+  );
+
+  const notifySecureProviderDisposable = vscode.commands.registerCommand(
+    'muleguard.notifySecureProviderSetup',
+    async (payload?: { key?: string; yamlPath?: string }) => {
+      const keyName = payload?.key ?? '<key>';
+      const yamlPath = payload?.yamlPath ?? 'src/main/resources/secure.yaml';
+      const action = await vscode.window.showInformationMessage(
+        `MuleGuard replaced the credential attribute with \${secure::${keyName}} without writing plaintext secrets to disk. Ensure <secure-properties:config> is configured in global.xml and encrypt your value into ${yamlPath}.`,
+        'Open Documentation',
+        'OK'
+      );
+      if (action === 'Open Documentation') {
+        void vscode.env.openExternal(
+          vscode.Uri.parse('https://docs.mulesoft.com/mule-runtime/latest/secure-configuration-properties')
+        );
+      }
     }
   );
 
@@ -240,68 +361,105 @@ export function activate(context: vscode.ExtensionContext): void {
       }
 
       const activeDoc = vscode.window.activeTextEditor?.document;
+      const scopeChoices: Array<{ label: string; description: string; scope: 'active' | 'app' | 'workspace' }> = [];
       if (activeDoc && isScannableDocument(activeDoc)) {
-        const { fixesApplied, secureYamlUpdated } =
-          await fixAllInDocument(activeDoc, true);
-        scanAndRefresh(activeDoc);
+        scopeChoices.push({
+          label: `$(file) Active File (${path.basename(activeDoc.fileName)})`,
+          description: 'Preview and apply safe fixes in the active editor',
+          scope: 'active',
+        });
+      }
+      scopeChoices.push({
+        label: '$(folder) Selected Mule Application',
+        description: 'Preview and apply safe fixes within one Mule application root',
+        scope: 'app',
+      });
+      scopeChoices.push({
+        label: '$(root-folder) Entire Workspace',
+        description: 'Preview and apply safe fixes across all Mule files in workspace',
+        scope: 'workspace',
+      });
 
-        if (fixesApplied === 0) {
-          void vscode.window.showInformationMessage(
-            `MuleGuard Pro: No auto-fixable issues found in ${path.basename(activeDoc.fileName)}.`
+      const chosenScope =
+        scopeChoices.length === 1
+          ? scopeChoices[0]
+          : await vscode.window.showQuickPick(scopeChoices, {
+              placeHolder: 'Select Fix All scope (all changes are previewed and require confirmation)',
+            });
+
+      if (!chosenScope) return;
+
+      if (chosenScope.scope === 'active' && activeDoc) {
+        const result = await fixAllInDocument(activeDoc, true);
+        scanAndRefresh(activeDoc);
+        if (result.abortedBecauseModified) {
+          void vscode.window.showWarningMessage(
+            `MuleGuard Pro: Aborted edits in ${path.basename(activeDoc.fileName)} because the document changed during preview.`
           );
           return;
         }
-
-        const yamlNote = secureYamlUpdated
-          ? ' Updated src/main/resources/secure.yaml.'
+        if (result.fixesApplied === 0) {
+          void vscode.window.showInformationMessage(
+            `MuleGuard Pro: No auto-fixable safe issues found in ${path.basename(activeDoc.fileName)}.`
+          );
+          return;
+        }
+        const yamlNote = result.secureYamlUpdated
+          ? ' Updated src/main/resources/secure.yaml (encrypt placeholder keys before deploy).'
           : '';
         void vscode.window.showInformationMessage(
-          `MuleGuard Pro: Applied ${fixesApplied} fix(es) in ${path.basename(activeDoc.fileName)}.${yamlNote}`
+          `MuleGuard Pro: Applied ${result.fixesApplied} fix(es) in ${path.basename(activeDoc.fileName)}.${yamlNote}`
         );
         return;
       }
 
-      const uris = await vscode.workspace.findFiles(
-        '**/*.{xml,dwl}',
-        WORKSPACE_EXCLUDE_GLOB
-      );
-      let totalFixes = 0;
-      let filesFixed = 0;
-      let anySecureYaml = false;
+      const cfg = getResolvedConfig();
+      const excludeGlob = buildWorkspaceExcludeGlob(cfg.exclude) || WORKSPACE_EXCLUDE_GLOB;
+      let targetRoot: string | undefined;
+      if (chosenScope.scope === 'app') {
+        targetRoot = (await detectMuleAppRoot()) ?? undefined;
+        if (!targetRoot) return;
+      }
 
+      const uris = await vscode.workspace.findFiles('**/*.{xml,dwl}', excludeGlob);
+      const docs: vscode.TextDocument[] = [];
       for (const uri of uris) {
+        if (targetRoot) {
+          const rel = path.relative(targetRoot, uri.fsPath);
+          if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
+        }
         try {
           const doc = await vscode.workspace.openTextDocument(uri);
-          if (!isScannableDocument(doc)) {
-            continue;
-          }
-          const result = await fixAllInDocument(doc);
-          if (result.fixesApplied > 0) {
-            totalFixes += result.fixesApplied;
-            filesFixed++;
-            if (result.secureYamlUpdated) {
-              anySecureYaml = true;
-            }
+          if (isScannableDocument(doc)) {
+            docs.push(doc);
           }
         } catch {
-          // Skip files that cannot be opened or updated.
+          // ignore unreadable document
         }
       }
 
-      await runWorkspaceScan();
-
-      if (totalFixes === 0) {
+      const result = await fixAllAcrossDocuments(docs, true);
+      if (result.cancelled) {
         void vscode.window.showInformationMessage(
-          'MuleGuard Pro: No auto-fixable issues found in workspace.'
+          'MuleGuard Pro: Multi-file Fix All cancelled; no edits applied.'
         );
         return;
       }
 
-      const yamlNote = anySecureYaml
-        ? ' Updated src/main/resources/secure.yaml.'
+      await runWorkspaceScan(false);
+      if (result.fixesApplied === 0) {
+        void vscode.window.showInformationMessage(
+          'MuleGuard Pro: No auto-fixable safe issues found in target scope.'
+        );
+        return;
+      }
+
+      const providerNote = result.secureYamlUpdated
+        ? ' Updated src/main/resources/secure.yaml (encrypt placeholder keys before deploy).'
         : '';
+      const fileCount = (result.previewFiles ?? []).length;
       void vscode.window.showInformationMessage(
-        `MuleGuard Pro: Applied ${totalFixes} fix(es) across ${filesFixed} file(s).${yamlNote}`
+        `MuleGuard Pro: Applied ${result.fixesApplied} fix(es) across ${fileCount} file(s).${providerNote}`
       );
     }
   );
@@ -316,7 +474,6 @@ export function activate(context: vscode.ExtensionContext): void {
     new DataWeaveHoverProvider()
   );
 
-  // Register Flow Explorer Tree View
   const flowExplorerProvider = new FlowExplorerProvider();
   const treeViewDisposable = vscode.window.registerTreeDataProvider(
     'muleguardFlowExplorer',
@@ -327,7 +484,6 @@ export function activate(context: vscode.ExtensionContext): void {
     () => flowExplorerProvider.refresh()
   );
 
-  // Feature 2: 7-Step Code Review Command
   const codeReviewDisposable = vscode.commands.registerCommand(
     'muleguard.runCodeReview',
     async () => {
@@ -335,7 +491,27 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   );
 
-  // Feature 27: Flow Visualizer
+  const reviewChangesDisposable = vscode.commands.registerCommand(
+    'muleguard.reviewChanges',
+    async () => {
+      await executeReviewChangesCommand('working-tree');
+    }
+  );
+
+  const showChangeImpactDisposable = vscode.commands.registerCommand(
+    'muleguard.showChangeImpact',
+    async () => {
+      await executeReviewChangesCommand('working-tree');
+    }
+  );
+
+  const generateFlowDiagramDisposable = vscode.commands.registerCommand(
+    'muleguard.generateFlowDiagram',
+    async (arg?: { resourceUri?: vscode.Uri; label?: string }) => {
+      await executeGenerateFlowDiagramCommand(arg);
+    }
+  );
+
   const visualizeFlowDisposable = vscode.commands.registerCommand(
     'muleguard.visualizeFlow',
     () => {
@@ -344,7 +520,6 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   );
 
-  // Feature 11: Env Config Diff
   const envDiffDisposable = vscode.commands.registerCommand(
     'muleguard.diffEnvConfigs',
     async () => {
@@ -352,7 +527,6 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   );
 
-  // Feature 12: Secret Scanner
   const secretScannerDisposable = vscode.commands.registerCommand(
     'muleguard.scanSecrets',
     async () => {
@@ -360,7 +534,6 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   );
 
-  // Feature 15: Flow Complexity Metrics
   const complexityMetricsDisposable = vscode.commands.registerCommand(
     'muleguard.showComplexityMetrics',
     async () => {
@@ -368,7 +541,6 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   );
 
-  // Executive Architecture & Delivery Review
   const executiveReviewDisposable = vscode.commands.registerCommand(
     'muleguard.showExecutiveDashboard',
     async () => {
@@ -376,7 +548,6 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   );
 
-  // DataWeave Logic Explainer
   const explainDwlDisposable = vscode.commands.registerCommand(
     'muleguard.explainDataWeave',
     async () => {
@@ -384,20 +555,18 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   );
 
-  // Baseline Creation
   const createBaselineDisposable = vscode.commands.registerCommand(
     'muleguard.createBaseline',
     async () => {
-      await runWorkspaceScan();
+      await runWorkspaceScan(true);
       const { entriesCount, filePath } = await createBaseline(diagnosticCollection);
-      await runWorkspaceScan();
+      await runWorkspaceScan(false);
       void vscode.window.showInformationMessage(
         `MuleGuard: Baseline saved (${entriesCount} finding(s)) to ${filePath ?? '.muleguard-baseline.json'}.`
       );
     }
   );
 
-  // Compare DWL across environments
   const compareDwlDisposable = vscode.commands.registerCommand(
     'muleguard.compareDwlAcrossEnvs',
     async (item) => {
@@ -405,7 +574,6 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   );
 
-  // Flow Documentation Generator
   const generateFlowDocsDisposable = vscode.commands.registerCommand(
     'muleguard.generateFlowDocs',
     async () => {
@@ -413,11 +581,144 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   );
 
-  // Score Badge Generator
   const generateBadgeDisposable = vscode.commands.registerCommand(
     'muleguard.generateBadge',
     async () => {
       await runGenerateBadgeCommand();
+    }
+  );
+
+  // Stage 5: Opt-in AI Review & Context Explanation Commands
+  const aiConfigureDisposable = vscode.commands.registerCommand(
+    'muleguard.ai.configureProvider',
+    async () => {
+      await configureAiProvider(context.secrets);
+    }
+  );
+
+  const aiReviewSelectionDisposable = vscode.commands.registerCommand(
+    'muleguard.ai.reviewSelection',
+    async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) {
+        void vscode.window.showInformationMessage('Open a Mule XML or DataWeave editor to review.');
+        return;
+      }
+      await reviewSelectionWithAi(editor.document, editor.selection, { secrets: context.secrets });
+    }
+  );
+
+  const aiExplainFindingDisposable = vscode.commands.registerCommand(
+    'muleguard.ai.explainFinding',
+    async (arg?: { document?: vscode.TextDocument; diagnostic?: vscode.Diagnostic }) => {
+      if (arg?.document && arg.diagnostic) {
+        await explainFindingWithAi(arg.document, arg.diagnostic as { message: string; code?: string | number; range: vscode.Range }, {
+          secrets: context.secrets,
+        });
+        return;
+      }
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) {
+        void vscode.window.showInformationMessage('Open a file with MuleGuard diagnostics first.');
+        return;
+      }
+      const diags = vscode.languages.getDiagnostics(editor.document.uri).filter((d) => d.source === 'MuleGuard');
+      if (diags.length === 0) {
+        void vscode.window.showInformationMessage('No MuleGuard findings in active editor.');
+        return;
+      }
+      const cursorPos = editor.selection.active;
+      let target = diags.find((d) => d.range.contains(cursorPos));
+      if (!target) {
+        const picked = await vscode.window.showQuickPick(
+          diags.map((d, i) => ({
+            label: `[${String(d.code ?? 'MG')}] Line ${d.range.start.line + 1}`,
+            description: d.message,
+            idx: i,
+          })),
+          { placeHolder: 'Select finding to explain with AI' }
+        );
+        if (!picked) return;
+        target = diags[picked.idx];
+      }
+      await explainFindingWithAi(editor.document, target as { message: string; code?: string | number; range: vscode.Range }, {
+        secrets: context.secrets,
+      });
+    }
+  );
+
+  const aiExplainContextDisposable = vscode.commands.registerCommand(
+    'muleguard.ai.explainContext',
+    async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) {
+        void vscode.window.showInformationMessage('Place the cursor inside a DataWeave or XML block.');
+        return;
+      }
+      await explainContextWithAi(editor.document, editor.selection.active, editor.selection, {
+        secrets: context.secrets,
+      });
+    }
+  );
+
+  const aiExplainTransformDisposable = vscode.commands.registerCommand(
+    'muleguard.ai.explainTransformation',
+    async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) {
+        void vscode.window.showInformationMessage('Place the cursor inside a DataWeave transformation.');
+        return;
+      }
+      await explainTransformationWithAi(editor.document, editor.selection.active, editor.selection, {
+        secrets: context.secrets,
+      });
+    }
+  );
+
+  const aiProposeFixDisposable = vscode.commands.registerCommand(
+    'muleguard.ai.proposeFix',
+    async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) {
+        void vscode.window.showInformationMessage('Open a Mule XML or DataWeave file first.');
+        return;
+      }
+      let targetRange: vscode.Range = editor.selection;
+      if (editor.selection.isEmpty) {
+        const ctx = extractDataWeaveContextAtCursor(editor.document, editor.selection.active, editor.selection);
+        if (!ctx.resolved || !ctx.range) {
+          void vscode.window.showInformationMessage(
+            ctx.reason ?? 'Select a snippet to propose a fix for.'
+          );
+          return;
+        }
+        targetRange = ctx.range;
+      }
+      await proposeAiFixWithPreview(editor.document, targetRange, { secrets: context.secrets });
+    }
+  );
+
+  const aiSuggestTestsDisposable = vscode.commands.registerCommand(
+    'muleguard.ai.suggestTests',
+    async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) {
+        void vscode.window.showInformationMessage('Open a Mule flow XML file first.');
+        return;
+      }
+      await suggestMissingTestsWithAi(editor.document, editor.selection, { secrets: context.secrets });
+    }
+  );
+
+  const aiSummarizeReviewDisposable = vscode.commands.registerCommand(
+    'muleguard.ai.summarizeReview',
+    async () => {
+      const root = await detectMuleAppRoot();
+      if (!root) {
+        void vscode.window.showWarningMessage('No Mule application root found.');
+        return;
+      }
+      await summarizeReviewWithAi(root, { secrets: context.secrets });
     }
   );
 
@@ -431,9 +732,16 @@ export function activate(context: vscode.ExtensionContext): void {
   if (isEnabled()) {
     scanOpenDocuments();
     updateStatusBar();
-    void runWorkspaceScan().catch((error) => {
-      console.error('[MuleGuard Pro] Initial workspace scan failed:', error);
-    });
+    void discoverMuleAppRoots()
+      .then((roots) => {
+        if (roots.length > 0 || fs.existsSync(path.join(vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '', 'pom.xml'))) {
+          return runWorkspaceScan(false);
+        }
+        return undefined;
+      })
+      .catch((error) => {
+        console.error('[MuleGuard Pro] Initial workspace scan failed:', error);
+      });
   }
 
   context.subscriptions.push(
@@ -442,15 +750,21 @@ export function activate(context: vscode.ExtensionContext): void {
     onOpenDisposable,
     onSaveDisposable,
     onChangeDisposable,
+    onCreateDisposable,
+    onRenameDisposable,
     onDeleteDisposable,
+    onFoldersDisposable,
     onConfigDisposable,
-    configWatcher,
+    metaWatcher,
     codeActionsDisposable,
     hoverDisposable,
     dwHoverDisposable,
     treeViewDisposable,
     refreshExplorerDisposable,
     codeReviewDisposable,
+    reviewChangesDisposable,
+    showChangeImpactDisposable,
+    generateFlowDiagramDisposable,
     visualizeFlowDisposable,
     envDiffDisposable,
     secretScannerDisposable,
@@ -461,8 +775,17 @@ export function activate(context: vscode.ExtensionContext): void {
     compareDwlDisposable,
     generateFlowDocsDisposable,
     generateBadgeDisposable,
+    notifySecureProviderDisposable,
     scanCommandDisposable,
     fixAllCommandDisposable,
+    aiConfigureDisposable,
+    aiReviewSelectionDisposable,
+    aiExplainFindingDisposable,
+    aiExplainContextDisposable,
+    aiExplainTransformDisposable,
+    aiProposeFixDisposable,
+    aiSuggestTestsDisposable,
+    aiSummarizeReviewDisposable,
     timerCleanupDisposable
   );
 }

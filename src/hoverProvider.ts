@@ -65,6 +65,11 @@ export class MuleGuardHoverProvider implements vscode.HoverProvider {
       // Check if cursor is hovering over a DataWeave function, context variable, or operator
       const dwHover = buildDataWeaveHover(word, wordRange);
       if (dwHover) {
+        const aiFooter = new vscode.MarkdownString(
+          '[🤖 Explain with AI](command:muleguard.ai.explainContext "Opt-in AI explanation of this DataWeave context")'
+        );
+        aiFooter.isTrusted = { enabledCommands: ['muleguard.ai.explainContext'] };
+        dwHover.contents.push(aiFooter);
         return dwHover;
       }
       return undefined;

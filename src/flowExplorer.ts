@@ -253,8 +253,15 @@ export class FlowExplorerProvider implements vscode.TreeDataProvider<FlowTreeIte
 
         if (flowChildren.length > 0) {
           totalFlowCount += flowChildren.length;
+          const folderObj = vscode.workspace.getWorkspaceFolder(uri);
+          const relLabel =
+            (vscode.workspace.workspaceFolders?.length ?? 0) > 1 && folderObj
+              ? `${folderObj.name}/${path.relative(folderObj.uri.fsPath, uri.fsPath).replace(/\\/g, '/')}`
+              : folderObj
+              ? path.relative(folderObj.uri.fsPath, uri.fsPath).replace(/\\/g, '/')
+              : baseName;
           const fileFolder = new FlowTreeItem(
-            baseName,
+            relLabel,
             'FILE',
             vscode.TreeItemCollapsibleState.Expanded,
             uri,
@@ -496,25 +503,26 @@ export class FlowExplorerProvider implements vscode.TreeDataProvider<FlowTreeIte
       vscode.TreeItemCollapsibleState.Collapsed
     );
     const configUris = await vscode.workspace.findFiles(
-      '**/*.{yaml,properties}',
+      '**/*.{yaml,yml,properties}',
       EXPLORER_EXCLUDE_GLOB
     );
 
     const seenPaths = new Set<string>();
-    const seenFileNames = new Set<string>();
     const items: FlowTreeItem[] = [];
+    const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
 
     for (const u of configUris) {
       const normPath = path.normalize(u.fsPath).toLowerCase();
-      const baseName = path.basename(u.fsPath);
-
-      if (!seenPaths.has(normPath) && !seenFileNames.has(baseName.toLowerCase())) {
+      if (!seenPaths.has(normPath)) {
         seenPaths.add(normPath);
-        seenFileNames.add(baseName.toLowerCase());
+        const wsFolder = vscode.workspace.getWorkspaceFolder(u);
+        const relLabel = wsFolder
+          ? `${multiRoot ? wsFolder.name + '/' : ''}${path.relative(wsFolder.uri.fsPath, u.fsPath).replace(/\\/g, '/')}`
+          : path.basename(u.fsPath);
         const env = detectEnvInPath(u.fsPath, cfg.environments);
         items.push(
           new FlowTreeItem(
-            baseName,
+            relLabel,
             'CONFIG',
             vscode.TreeItemCollapsibleState.None,
             u,

@@ -1,9 +1,18 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { detectMuleAppRoot } from './codeReviewEngine';
 import { getResolvedConfig, isExcludedFilePath } from './config';
 import { extractFlows, maskXmlComments } from './diagnostics';
-import { buildIndex, FlowInfo, WorkspaceIndex } from './workspaceIndex';
+import {
+  AppIndex,
+  buildIndex,
+  buildIndexForRoots,
+  evaluateFlowErrorHandling,
+  FlowInfo,
+  getAppIndexForUri,
+  resolveAppFlowRef,
+} from './workspaceIndex';
 
 export interface FlowDocSummary {
   name: string;
@@ -80,28 +89,31 @@ function buildMermaidFlowchart(flowName: string, processors: string[]): string {
   return lines.join('\n');
 }
 
-function describeErrorHandling(flowInfo: FlowInfo, index: WorkspaceIndex): string {
-  if (flowInfo.kind === 'sub-flow') {
-    return 'Sub-flow (errors propagate to caller)';
+function describeErrorHandling(
+  flowInfo: FlowInfo,
+  sameFileFlows: FlowInfo[],
+  appIndex: AppIndex
+): string {
+  const eh = evaluateFlowErrorHandling(flowInfo, sameFileFlows, appIndex);
+  if (eh.reason) {
+    return eh.reason;
   }
-  if (flowInfo.errorHandlerRef) {
-    const exists = index.globalErrorHandlers.has(flowInfo.errorHandlerRef);
-    return `References global handler \`${flowInfo.errorHandlerRef}\`${exists ? '' : ' (unresolved)'}`;
+  if (eh.unresolvedProvenance) {
+    return `Reference \`${eh.unresolvedProvenance.name}\` (${eh.unresolvedProvenance.state})`;
   }
-  if (flowInfo.hasErrorHandler) {
-    return 'Inline `<error-handler>` defined';
-  }
-  if (flowInfo.isApikitRoute) {
-    return 'Handled by parent APIkit router flow';
-  }
-  return 'No error handler detected';
+  return eh.handled ? 'Handled' : 'No flow-level error handler detected';
 }
 
 export async function generateFlowDocsForWorkspace(
   rootPath: string
 ): Promise<{ docsDir: string; flowCount: number; routeCount: number }> {
-  const cfg = getResolvedConfig();
-  const index = await buildIndex();
+  const cfg = getResolvedConfig(vscode.Uri.file(rootPath));
+  let index = await buildIndex();
+  let appIndex = getAppIndexForUri(index, rootPath);
+  if (!appIndex) {
+    index = await buildIndexForRoots([rootPath]);
+    appIndex = getAppIndexForUri(index, rootPath);
+  }
   const docsDir = path.join(rootPath, 'docs');
   const flowsSubDir = path.join(docsDir, 'flows');
   fs.mkdirSync(flowsSubDir, { recursive: true });
@@ -109,16 +121,26 @@ export async function generateFlowDocsForWorkspace(
   const flowDocs: FlowDocSummary[] = [];
   const apikitRoutes: FlowDocSummary[] = [];
 
-  // Group flows by file so we only read each XML once
+  if (!appIndex) {
+    fs.writeFileSync(
+      path.join(docsDir, 'flows.md'),
+      '# MuleSoft Flow Documentation\n\nNo MuleSoft application index found for this root.\n',
+      'utf8'
+    );
+    return { docsDir, flowCount: 0, routeCount: 0 };
+  }
+
   const byFile = new Map<string, FlowInfo[]>();
-  for (const info of index.flows.values()) {
-    const fsPath = info.uri.fsPath;
-    if (isExcludedFilePath(fsPath, cfg.exclude)) {
-      continue;
+  for (const list of appIndex.flows.values()) {
+    for (const info of list) {
+      const fsPath = info.uri.fsPath;
+      if (isExcludedFilePath(fsPath, cfg.exclude, rootPath)) {
+        continue;
+      }
+      const group = byFile.get(fsPath) ?? [];
+      group.push(info);
+      byFile.set(fsPath, group);
     }
-    const list = byFile.get(fsPath) ?? [];
-    list.push(info);
-    byFile.set(fsPath, list);
   }
 
   for (const [fsPath, infos] of byFile.entries()) {
@@ -155,7 +177,7 @@ export async function generateFlowDocsForWorkspace(
         processors,
         properties,
         flowRefs: info.flowRefs,
-        errorHandling: describeErrorHandling(info, index),
+        errorHandling: describeErrorHandling(info, infos, appIndex),
         isApikitRoute: info.isApikitRoute,
         mermaid: buildMermaidFlowchart(info.name, processors),
       };
@@ -166,12 +188,17 @@ export async function generateFlowDocsForWorkspace(
         flowDocs.push(summary);
         const pagePath = path.join(flowsSubDir, `${sanitizeFileName(info.name)}.md`);
         const resolvedRefs = info.flowRefs.map((ref) => {
-          const target = index.flows.get(ref);
-          if (!target) {
-            return `- \`${ref}\` *(external or unresolved)*`;
+          const prov = resolveAppFlowRef(appIndex, ref, cfg.externalSymbols);
+          if (prov.state === 'local' && prov.location) {
+            return `- [\`${ref}\`](./${sanitizeFileName(ref)}.md) *(${prov.location.file}:${prov.location.line})*`;
           }
-          const targetRel = path.relative(rootPath, target.uri.fsPath).replace(/\\/g, '/');
-          return `- [\`${ref}\`](./${sanitizeFileName(ref)}.md) *(${targetRel})*`;
+          if (prov.state === 'dependency') {
+            return `- \`${ref}\` *(dependency ${prov.artifact}:${prov.version} — ${prov.resource})*`;
+          }
+          if (prov.state === 'declared-external') {
+            return `- \`${ref}\` *(declared external: ${prov.artifact ?? 'contract'})*`;
+          }
+          return `- \`${ref}\` *(${prov.state}: ${prov.reason ?? 'unresolved'})*`;
         });
 
         const pageContent = [
@@ -194,7 +221,9 @@ export async function generateFlowDocsForWorkspace(
           properties.length > 0 ? properties.map((p) => `- \`${p}\``).join('\n') : '_No properties referenced._',
           '',
           '---',
-          '*Generated by [MuleGuard](https://github.com/niranjanpotter/MuleGuard)*',
+          cfg.attributionLink
+            ? '*Generated statically by [MuleGuard](https://github.com/niranjanpotter/MuleGuard)*'
+            : '*Static flow documentation*',
           '',
         ].join('\n');
         fs.writeFileSync(pagePath, pageContent, 'utf8');
@@ -202,11 +231,10 @@ export async function generateFlowDocsForWorkspace(
     }
   }
 
-  // Write aggregated docs/flows.md
   const indexLines = [
     '# MuleSoft Flow Documentation',
     '',
-    `Generated on ${new Date().toISOString()} by **MuleGuard**.`,
+    `Generated on ${new Date().toISOString()} (static source model).`,
     '',
     '## Flows & Sub-Flows',
     '',
@@ -243,9 +271,9 @@ export async function generateFlowDocsForWorkspace(
 }
 
 export async function runGenerateFlowDocsCommand(): Promise<void> {
-  const rootPath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const rootPath = await detectMuleAppRoot(true);
   if (!rootPath) {
-    void vscode.window.showErrorMessage('MuleGuard: Open a workspace folder first.');
+    void vscode.window.showErrorMessage('MuleGuard: Open a MuleSoft application workspace first.');
     return;
   }
 

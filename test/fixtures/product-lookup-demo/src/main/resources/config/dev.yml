@@ -1,0 +1,7 @@
+https:
+  port: "8082"
+db:
+  url: "jdbc:postgresql://db-dev.example.internal:5432/catalog"
+  user: "catalog_reader"
+cache:
+  ttlSeconds: "60"

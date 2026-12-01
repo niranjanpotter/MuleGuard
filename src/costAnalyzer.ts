@@ -11,9 +11,6 @@ const EXPENSIVE_CALL_IN_FOREACH_REGEX = /<(?:db:select|http:request)(?=[\s/>])/g
 const LOGGER_TAG_REGEX = /<(?:[\w-]+:)?logger(?=[\s/>])/gi;
 const DEBUG_LEVEL_REGEX = /\blevel\s*=\s*(?:"DEBUG"|'DEBUG')/i;
 
-/**
- * Finds the index of the closing '>' for an XML tag starting at tagStart, ignoring quotes.
- */
 function findTagEnd(text: string, tagStart: number): number {
   let activeQuote: '"' | "'" | null = null;
 
@@ -36,10 +33,6 @@ function findTagEnd(text: string, tagStart: number): number {
   return -1;
 }
 
-/**
- * Finds the matching closing </foreach> offset for an opening <foreach> body,
- * tracking nested <foreach> blocks so inner calls are reported only once.
- */
 function findMatchingForeachClose(text: string, bodyStart: number): number {
   const tokenRegex = /<foreach(?=[\s>])|<\/foreach\s*>/gi;
   tokenRegex.lastIndex = bodyStart;
@@ -69,7 +62,7 @@ function findMatchingForeachClose(text: string, bodyStart: number): number {
 }
 
 /**
- * Analyzes CloudHub vCore / logging cost anti-patterns in Mule XML files.
+ * Analyzes loop/logging performance and operational advisories in Mule XML files.
  */
 export function analyzeCostIssues(
   document: vscode.TextDocument,
@@ -112,7 +105,7 @@ export function analyzeCostIssues(
           document.positionAt(callStart),
           document.positionAt(callEnd)
         ),
-        'vCore Cost Alert: DB/HTTP inside foreach will 10x cost. Use Batch',
+        'Performance Advisory (MG007): Remote DB/HTTP call inside <foreach> executes sequentially per item — consider bulk operations or Mule Batch',
         vscode.DiagnosticSeverity.Error
       );
       diagnostic.source = COST_SOURCE;
@@ -144,7 +137,7 @@ export function analyzeCostIssues(
         document.positionAt(tagStart),
         document.positionAt(tagEnd + 1)
       ),
-      'Remove DEBUG logger - Increases CloudHub log cost',
+      'Hardcoded DEBUG logger in Mule XML — manage debug verbosity dynamically in log4j2.xml',
       vscode.DiagnosticSeverity.Warning
     );
     diagnostic.source = COST_SOURCE;

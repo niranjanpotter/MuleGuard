@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:db="http://www.mulesoft.org/schema/mule/db"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:validation="http://www.mulesoft.org/schema/mule/validation">
+
+  <http:listener-config name="products-listener-config" doc:name="Products Listener Config">
+    <http:listener-connection protocol="HTTPS" host="0.0.0.0" port="${https.port}">
+      <tls:context xmlns:tls="http://www.mulesoft.org/schema/mule/tls"/>
+    </http:listener-connection>
+  </http:listener-config>
+
+  <db:config name="catalog-db-config" doc:name="Catalog DB Config">
+    <db:generic-connection url="${db.url}" driverClassName="org.postgresql.Driver" user="${db.user}" password="${secure::db.password}"/>
+  </db:config>
+
+  <flow name="get-product-flow">
+    <http:listener config-ref="products-listener-config" path="/products/{id}"/>
+    <logger level="INFO" message="Looking up product by id"/>
+    <validation:is-not-blank-string value="#[attributes.uriParams.id]"/>
+    <choice doc:name="Cache Or Database">
+      <when expression="#[attributes.headers['x-bypass-cache'] == 'true']">
+        <db:select config-ref="catalog-db-config" doc:name="Select Product By Id">
+          <db:sql><![CDATA[SELECT id, sku, title, price FROM products WHERE id = :id]]></db:sql>
+          <db:input-parameters><![CDATA[#[{ id: attributes.uriParams.id }]]]></db:input-parameters>
+        </db:select>
+      </when>
+      <otherwise>
+        <flow-ref name="lookup-cache-subflow"/>
+      </otherwise>
+    </choice>
+    <ee:transform doc:name="Format Product Response">
+      <ee:message>
+        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+  productId: attributes.uriParams.id default "",
+  sku: payload[0].sku default "UNKNOWN",
+  title: payload[0].title default "Unavailable"
+}]]></ee:set-payload>
+      </ee:message>
+    </ee:transform>
+    <error-handler>
+      <on-error-propagate type="DB:CONNECTIVITY">
+        <logger level="ERROR" message="Catalog database unavailable"/>
+      </on-error-propagate>
+      <on-error-propagate type="ANY">
+        <logger level="ERROR" message="Unexpected error looking up product"/>
+      </on-error-propagate>
+    </error-handler>
+  </flow>
+
+  <sub-flow name="lookup-cache-subflow">
+    <logger level="INFO" message="Reading cached product snapshot"/>
+  </sub-flow>
+</mule>

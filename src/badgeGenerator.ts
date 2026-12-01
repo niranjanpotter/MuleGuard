@@ -3,7 +3,10 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { detectMuleAppRoot, runCodeReview } from './codeReviewEngine';
 
-export function getBadgeColor(score: number): string {
+export function getBadgeColor(score: number | null): string {
+  if (score === null) {
+    return '#9f9f9f'; // insufficient evidence gray
+  }
   if (score < 60) {
     return '#e05d44'; // red
   }
@@ -13,13 +16,14 @@ export function getBadgeColor(score: number): string {
   return '#4c1'; // green
 }
 
-export function renderScoreBadgeSvg(score: number): string {
-  const clamped = Math.max(0, Math.min(100, Math.round(score)));
+export function renderScoreBadgeSvg(score: number | null): string {
+  const isInsufficient = score === null || Number.isNaN(score);
+  const clamped = isInsufficient ? null : Math.max(0, Math.min(100, Math.round(score)));
   const color = getBadgeColor(clamped);
   const label = 'muleguard';
-  const value = `${clamped}/100`;
+  const value = clamped === null ? 'insufficient' : `${clamped}/100`;
   const leftWidth = 70;
-  const rightWidth = 54;
+  const rightWidth = clamped === null ? 74 : 54;
   const totalWidth = leftWidth + rightWidth;
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="20" role="img" aria-label="${label}: ${value}">
@@ -47,13 +51,13 @@ export function renderScoreBadgeSvg(score: number): string {
 
 export async function generateBadgeForWorkspace(
   rootPath: string
-): Promise<{ badgePath: string; score: number; markdownSnippet: string }> {
+): Promise<{ badgePath: string; score: number | null; markdownSnippet: string }> {
   const result = await runCodeReview(rootPath);
   const svg = renderScoreBadgeSvg(result.score);
   const badgePath = path.join(rootPath, 'muleguard-score.svg');
   fs.writeFileSync(badgePath, svg, 'utf8');
 
-  const markdownSnippet = `[![MuleGuard Score](./muleguard-score.svg)](./code-review-report.md)`;
+  const markdownSnippet = `[![MuleGuard Automated Pass Rate](./muleguard-score.svg)](./code-review-report.md)`;
   return {
     badgePath,
     score: result.score,
@@ -62,16 +66,16 @@ export async function generateBadgeForWorkspace(
 }
 
 export async function runGenerateBadgeCommand(): Promise<void> {
-  const rootPath =
-    (await detectMuleAppRoot()) ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const rootPath = await detectMuleAppRoot(true);
   if (!rootPath) {
-    void vscode.window.showErrorMessage('MuleGuard: Open a MuleSoft workspace first.');
+    void vscode.window.showErrorMessage('MuleGuard: Open a MuleSoft application folder first.');
     return;
   }
 
   const { badgePath, score, markdownSnippet } = await generateBadgeForWorkspace(rootPath);
   await vscode.env.clipboard.writeText(markdownSnippet);
+  const scoreDisplay = score === null ? 'insufficient evidence' : `${score}/100`;
   void vscode.window.showInformationMessage(
-    `MuleGuard: Saved muleguard-score.svg (${score}/100) at ${path.basename(badgePath)} and copied README badge snippet to clipboard.`
+    `MuleGuard: Saved muleguard-score.svg (${scoreDisplay}) at ${path.basename(badgePath)} and copied README badge snippet to clipboard.`
   );
 }

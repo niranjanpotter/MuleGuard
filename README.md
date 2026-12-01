@@ -3,19 +3,19 @@
 [![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/niranjanpotter.muleguard?label=VS%20Code%20Marketplace&color=38bdf8&logo=visual-studio-code)](https://marketplace.visualstudio.com/items?itemName=niranjanpotter.muleguard)
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.niranjanpotter/muleguard-maven-plugin?label=Maven%20Central&color=10b981&logo=apache-maven)](https://central.sonatype.com/artifact/io.github.niranjanpotter/muleguard-maven-plugin)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![100% Offline](https://img.shields.io/badge/Privacy-100%25%20Offline-brightgreen.svg)](#security--privacy)
+[![Offline Default](https://img.shields.io/badge/Privacy-Offline%20By%20Default-brightgreen.svg)](#security--privacy)
 
-**Enterprise Code Review, Security Guardrails, DataWeave Intelligence & CI/CD Quality Gates for MuleSoft Mule 4.**  
-*Authored by [Niranjan Kumar Potter](https://niranjanprofile.vercel.app/)*
+**Enterprise Code Review, Security Guardrails, Change-Impact Analysis, Offline Flow Diagrams, DataWeave Intelligence & CI/CD Quality Gates for MuleSoft Mule 4.**  
+*Authored by Niranjan Kumar Potter*
 
-📘 **[Complete Interactive Guide & Tutorials](https://niranjanpotter.dpdns.org/muleguard.html)** • 📖 **[Full Rules Reference (`docs/RULES.md`)](docs/RULES.md)** • 📝 **[Changelog](CHANGELOG.md)**
+📖 **[Full Rules Reference (`docs/RULES.md`)](docs/RULES.md)** • 📝 **[Changelog](CHANGELOG.md)**
 
 ---
 
 ## ⚡ Two Ways to Use MuleGuard
 
 ### 1. VS Code & Anypoint Code Builder (ACB)
-1. Open **VS Code** or **Anypoint Code Builder** and press `Ctrl+Shift+X` (`Cmd+Shift+X` on Mac).
+1. Open **VS Code** or **Anypoint Code Builder** and press `Ctrl+Shift+X` (`Cmd+Shift+X` on macOS).
 2. Search for **`MuleGuard`** or **`MuleSoft Code Review`** (by **Niranjan Potter**).
 3. Click **Install** — or run:
    ```bash
@@ -23,13 +23,13 @@
    ```
 
 ### 2. Anypoint Studio 7.x & CI/CD (`muleguard-maven-plugin`)
-Add MuleGuard to your Mule 4 project's `pom.xml` under `<build><plugins>` — zero local installation required:
+Add MuleGuard to your Mule 4 project's `pom.xml` under `<build><plugins>`:
 
 ```xml
 <plugin>
     <groupId>io.github.niranjanpotter</groupId>
     <artifactId>muleguard-maven-plugin</artifactId>
-    <version>1.1.0</version>
+    <version>1.2.0</version>
     <executions>
         <execution>
             <goals>
@@ -49,37 +49,74 @@ Run directly in **Anypoint Studio** (*Right-click project ➔ Run As ➔ Maven t
 mvn muleguard:check
 ```
 Generates:
-- Colored console audit table
-- `target/muleguard-report.html` (interactive dashboard)
+- Colored console audit table (with secrets redacted)
+- `target/muleguard-report.html` (CSP-hardened & HTML-escaped dashboard)
 - `target/muleguard-report.json` (CI/SonarQube integration)
 - `target/muleguard-report.sarif` (SARIF 2.1.0 for GitHub Security tab & PR annotations)
-- `target/muleguard-score.svg` (shields.io-style health badge)
+- `target/muleguard-score.svg` (health badge)
 
 ---
 
-## 🌟 Key Features (v1.1.0)
+## 🌟 Key Features (v1.2.0)
 
-### 1. 🔍 30+ Mule-Specific Code Review & Security Rules
+### 1. 🔍 Honest 27+ Rule Engine & Checklist Review (`MG`, `BP`, `S`)
 - **Security (`MG001`, `S-01`–`S-07`):** Hardcoded passwords/secrets, hardcoded Bearer/API keys, insecure TLS trust stores (`insecure="true"`), deprecated TLS (`TLSv1.0`/`TLSv1.1`), wildcard CORS, HTTP without TLS, `TRACE` loggers, and unencrypted YAML properties. Honors `secure::`, `aws-secrets::`, and `aws-s3::`.
-- **Reliability & Architecture (`MG002`, `MG002b`, `BP-01`–`BP-11`):** Workspace-wide `<flow-ref>` resolution (`BP-10`), APIkit-aware error-handler & naming checks, HTTP `responseTimeout` (`BP-04`), remote calls inside `<foreach>` (`MG007`), MUnit coverage (`MG005`), and DWL environment drift (`BP-11`).
-- **DataWeave Null Safety (`MG006`):** Flags unguarded 3+ level navigation (`payload.a.b.c`) while skipping `default`, `?.`, `if`, `isEmpty()`, `sizeOf()`, `p()`, APIkit attributes, and test fixtures.
+- **Reliability & Enterprise Resolution (`MG002`, `MG002b`, `MG-POM01`, `BP-01`–`BP-11`):**
+  - Application-isolated indexing in multi-project workspaces (no cross-app symbol leakage).
+  - Offline local `.m2` Maven JAR inspection for `<import file="..."/>` shared libraries (with ZIP bounds & path-traversal rejection) plus `muleguard.externalSymbols` contracts (`local`, `dependency`, `declared-external`, `unknown`, `missing`, `ambiguous`).
+  - Scope-aware `<try>` vs flow-level error handler checks, event-source enforcement, and cycle-safe caller checks.
+  - Honest MUnit evidence separation: `<munit-tools:mock-when>` never falsely clears `MG005`.
+- **Honest Checklist Scoring:** Unimplemented or missing-evidence rules report `NOT_EVALUATED` / `NOT_APPLICABLE` / `MANUAL_REVIEW` and never inflate scores. If zero automated checks can be evaluated, reports `insufficientEvidence` and renders a gray `insufficient` badge.
 
-👉 See [docs/RULES.md](docs/RULES.md) for the complete rule catalog.
+👉 See [docs/RULES.md](docs/RULES.md) for the complete generated catalog.
 
-### 2. 💡 Architect-Grade Connector & DataWeave Hover Intelligence
-- Hover over **58+ Mule connectors** (`<http:request>`, `<db:select>`, `<ee:transform>`, `<scatter-gather>`) to see execution models, attribute tables, and payload contracts.
-- Hover over **DataWeave functions** (`map`, `filter`, `reduce`, `groupBy`, `sizeOf`, `update`, `p`, etc.) inside both `.dwl` and Mule XML files for plain-English explanations, $O(N^2)$ loop warnings, and streaming memory tips.
+### 2. 🔄 Review My Changes (Git Diff, Impact Graph & SARIF)
+- Run **`MuleGuard: Review My Changes`** (`Ctrl+Alt+M, C` / `Cmd+Alt+M, C`) to compare `Working Tree vs HEAD`, `Staged`, `Branch vs Merge-Base`, or `Non-Git Snapshot` (including open unsaved editor buffers).
+- Classifies findings into `new`, `pre-existing` (resilient across file renames & shifted line numbers), `resolved`, or `not-comparable` (never falsely claiming resolved when base snapshot fails).
+- Shows changed DataWeave scripts, `pom.xml` dependency version deltas, impacted upstream entry-point flows with MUnit coverage gaps, Mermaid diagrams, Markdown report, and **SARIF 2.1.0** export.
 
-### 3. 📂 Smart Mule Project Explorer (Sidebar)
-- Organizes projects naturally into **Mule Flows & Sub-Flows**, **DataWeave Transformations (grouped by environment: `production`, `uat`, `sit`, etc.)**, **Test Fixtures & Samples**, **MUnit Test Suites**, and **Environment Configs**.
-- Right-click any `.dwl` script ➔ **Compare Across Environments** to inspect byte-level drift.
+### 3. 🗺️ On-Demand Flow Diagrams & Offline Self-Contained HTML Guides
+- Run **`MuleGuard: Generate Flow Diagram & Offline HTML Guide`** (`Ctrl+Alt+M, G` / `Cmd+Alt+M, G`) to generate deterministic flow/sub-flow/HTTP/DataWeave architecture guides.
+- Produces **100% offline HTML** with inline pure SVG (zoom/pan/fit), Dark / Light / High-Contrast themes, strict CSP (`default-src 'none'`), and **Private** vs **Sharing (Redacted)** privacy modes.
 
-### 4. 🛠️ Team Configuration, Baseline & Shareable Docs
-- **`.muleguard.json`:** Configure rule severities (`off`, `info`, `warning`, `error`), custom excludes, logging flows, and secret providers.
-- **Diagnostic Baseline:** Run `MuleGuard: Create Diagnostic Baseline` (`.muleguard-baseline.json`) so legacy repos only surface **new** issues.
-- **Flow Documentation Generator:** Run `MuleGuard: Generate Flow Documentation` to export `docs/flows.md` + per-flow pages with Mermaid `flowchart LR` diagrams and an APIkit routing table.
-- **Health Score Badge:** Run `MuleGuard: Generate Health Score Badge` to write `muleguard-score.svg` and copy the README snippet.
-- **Interactive Flow Visualizer (`Ctrl+Shift+V`)** & **7-Step Code Review Audit (`Ctrl+Shift+M`)** with safe **Fix All** diff previews.
+### 4. 💡 Architect-Grade Connector & DataWeave Intelligence
+- Offline hover tooltips for **58+ Mule connectors** and **DataWeave 2.0 functions**, including `$O(N^2)$` loop warnings, streaming memory advice, and optional click-only `[Explain with AI]` links.
+- **22 `mg-` Mule XML snippets** and **8 DataWeave snippets**.
+
+### 5. 🤖 Opt-In AI Review & DataWeave Context Explanation
+- **Off by default (`muleguard.ai.enabled: false`)**. Supports OpenAI-compatible endpoints, local Ollama, or custom URLs with API keys encrypted in VS Code **SecretStorage** (never `settings.json`).
+- Automatically redacts credentials/tokens before transmission, enforces explicit request preview confirmation, wraps repository code in anti-prompt-injection delimiters, deduplicates against deterministic rules, caches responses cleanly, and requires explicit diff confirmation before applying any proposed fix (`muleguard.ai.proposeFix`).
+
+### 6. 🔌 Read-Only MCP Server (`out/mcpServer.js`)
+- Pure Node stdio JSON-RPC 2.0 read-only Model Context Protocol server restricted to allowed workspace roots with mandatory secret redaction:
+  - `list_projects`, `list_flows`, `resolve_symbol`, `analyze_file`, `get_finding_evidence`, `compare_environment_keys`, `get_change_impact`.
+
+```bash
+node out/mcpServer.js /path/to/mule-workspace
+```
+
+---
+
+## ⌨️ Keyboard Shortcuts (v1.2.0)
+
+MuleGuard v1.2.0 standardizes on non-conflicting chord shortcuts (`Ctrl+Alt+M` on Windows/Linux, `Cmd+Alt+M` on macOS):
+
+| Windows / Linux | macOS | Command |
+| :--- | :--- | :--- |
+| `Ctrl+Alt+M, C` | `Cmd+Alt+M, C` | Review My Changes (Git Diff & Impact) |
+| `Ctrl+Alt+M, S` | `Cmd+Alt+M, S` | Scan Workspace |
+| `Ctrl+Alt+M, R` | `Cmd+Alt+M, R` | Run 7-Step Code Review Audit |
+| `Ctrl+Alt+M, I` | `Cmd+Alt+M, I` | Show Change Impact Graph |
+| `Ctrl+Alt+M, G` | `Cmd+Alt+M, G` | Generate Flow Diagram & Offline HTML Guide |
+| `Ctrl+Alt+M, V` | `Cmd+Alt+M, V` | Visualize Mule Flow (XML Editor) |
+| `Ctrl+Alt+M, D` | `Cmd+Alt+M, D` | Generate Flow Documentation (`docs/flows.md`) |
+| `Ctrl+Alt+M, W` | `Cmd+Alt+M, W` | AI: Review Selection (XML/DataWeave) |
+| `Ctrl+Alt+M, E` | `Cmd+Alt+M, E` | AI: Explain DataWeave / XML Block at Cursor |
+| `Ctrl+Alt+M, A` | `Cmd+Alt+M, A` | AI: Explain DataWeave Transformation |
+| `Ctrl+Alt+M, X` | `Cmd+Alt+M, X` | AI: Explain Diagnostic Finding |
+| `Ctrl+Alt+M, F` | `Cmd+Alt+M, F` | AI: Propose Fix (Preview Only) |
+
+**Migrating from v1.1.0 shortcuts:** Legacy `Ctrl+Shift+M` (Code Review), `Ctrl+Shift+G` (Scan Workspace), and `Ctrl+Shift+V` (Visualize Flow) conflicted with built-in VS Code Problems/SCM/Markdown bindings and have moved to `Ctrl+Alt+M, R`, `Ctrl+Alt+M, S`, and `Ctrl+Alt+M, V` respectively.
 
 ---
 
@@ -90,10 +127,13 @@ Generates:
   "rules": {
     "MG006": { "severity": "info", "minDepth": 3, "maxPerFile": 20 },
     "BP-01": "off",
-    "MG003": { "acceptedFlows": ["mule-logging-utilFlow", "*-logger"] }
+    "MG003": { "acceptedFlows": ["shared-logger", "*-log-flow"] }
   },
   "exclude": ["**/src/test/**", "**/.tooling-project/**"],
-  "secretProviders": ["secure::", "aws-secrets::", "aws-s3::"]
+  "secretProviders": ["secure::", "aws-secrets::", "aws-s3::"],
+  "externalSymbols": [
+    { "kind": "error-handler", "name": "org-global-error-handler", "source": "shared-platform-lib" }
+  ]
 }
 ```
 
@@ -101,7 +141,17 @@ Generates:
 
 ## 🔒 Security & Privacy
 
-MuleGuard runs **100% offline** with zero telemetry and zero external network calls. Your Mule XML flows, DataWeave scripts, YAML configs, and credentials never leave your machine or CI runner.
+Deterministic scanning, flow diagrams, and reporting run **100% offline** with zero telemetry. Optional AI features never run in the background, require explicit `muleguard.ai.enabled: true` opt-in, store keys in VS Code `SecretStorage`, redact sensitive tokens, and preview sanitized payloads prior to sending.
+
+---
+
+## 🗺️ Retained Future Roadmap
+
+The following roadmap capabilities remain tracked backlog items outside the code-review core:
+- Multi-step interactive AI engineering workflows & general chat assistant
+- Interactive flow-authoring wizards
+- CloudHub vCore / runtime cost modeling engine
+- Direct Confluence HTML/page publishing export
 
 ---
 
