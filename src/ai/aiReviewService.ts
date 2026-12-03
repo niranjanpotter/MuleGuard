@@ -7,6 +7,7 @@ import {
   getAiConfig,
   getStoredAiApiKey,
   storeAiApiKey,
+  validateAiEndpointUrl,
 } from './aiConfig';
 import { AiExplanationPanel, AiPanelViewState } from './aiPanel';
 import { AiTransportFn, defaultHttpAiTransport } from './aiProvider';
@@ -82,7 +83,102 @@ export interface ExtractedCodeContext {
   kind: 'selection' | 'dwl-expression' | 'dataweave-cdata' | 'xml-snippet';
 }
 
+const AI_PROMPT_VERSION = 'v1.2.1';
 const aiResultCache = new Map<string, AiStructuredResponse>();
+
+/**
+ * Extracts same-file DataWeave header declarations (`%dw`, `output`, `input`, `var`, `fun`, `type`, `ns`, `import`)
+ * and lists unresolved `import` module references so selection reviews and explanations retain local definitions.
+ */
+function extractDwlHeaderAndImports(fullText: string): {
+  headerText: string;
+  unresolvedImports: string[];
+} {
+  const lines = fullText.split(/\r?\n/);
+  const sepIdx = lines.findIndex((l) => l.trim() === '---');
+  const headerLines = sepIdx >= 0 ? lines.slice(0, sepIdx) : lines.filter((l) => /^\s*(%dw|output|input|var|fun|type|ns|import)\b/.test(l));
+  const unresolvedImports: string[] = [];
+  for (const line of headerLines) {
+    const imp = /^\s*import\s+(.+)$/.exec(line.trim());
+    if (imp) {
+      const target = imp[1].trim();
+      if (!/\bdw::/i.test(target)) {
+        unresolvedImports.push(`Unresolved DataWeave import: ${target}`);
+      }
+    }
+  }
+  return {
+    headerText: headerLines.join('\n').trim(),
+    unresolvedImports,
+  };
+}
+
+/**
+ * Extracts the COMPLETE DataWeave transformation (never truncating to a single selected field):
+ * - For `.dwl` files: returns the entire file including all header declarations (`fun`, `var`, `type`, `import`) and body.
+ * - For XML files: returns the complete enclosing `<ee:transform>` or `<ee:set-payload|set-variable|set-attributes>` block.
+ */
+export function extractFullTransformationContext(
+  document: vscode.TextDocument,
+  position: vscode.Position
+): ExtractedCodeContext {
+  const fullText = document.getText();
+  const ext = path.extname(document.fileName).toLowerCase();
+  const isDwl = document.languageId === 'dataweave' || document.languageId === 'dwl' || ext === '.dwl';
+  const isXml = document.languageId === 'xml' || ext === '.xml';
+
+  if (isDwl) {
+    const lastLineIdx = Math.max(0, document.lineCount - 1);
+    const range = new vscode.Range(0, 0, lastLineIdx, document.lineAt(lastLineIdx).text.length);
+    return {
+      resolved: true,
+      text: fullText,
+      startLine: 1,
+      endLine: document.lineCount,
+      range,
+      kind: 'dwl-expression',
+    };
+  }
+
+  if (isXml) {
+    const cursorOffset = document.offsetAt(position);
+    const transformRx = /<(ee:(?:transform|set-payload|set-variable|set-attributes))\b[^>]*>[\s\S]*?<\/\1>/g;
+    let m: RegExpExecArray | null;
+    while ((m = transformRx.exec(fullText)) !== null) {
+      const start = m.index;
+      const end = start + m[0].length;
+      if (cursorOffset >= start && cursorOffset <= end) {
+        const startPos = document.positionAt(start);
+        const endPos = document.positionAt(end);
+        return {
+          resolved: true,
+          text: m[0],
+          startLine: startPos.line + 1,
+          endLine: endPos.line + 1,
+          range: new vscode.Range(startPos, endPos),
+          kind: 'dataweave-cdata',
+        };
+      }
+    }
+    return {
+      resolved: false,
+      reason: 'Place the cursor inside an <ee:transform> or DataWeave block to explain the full transformation.',
+      text: '',
+      startLine: position.line + 1,
+      endLine: position.line + 1,
+      kind: 'dataweave-cdata',
+    };
+  }
+
+  return {
+    resolved: false,
+    reason: 'Open a .dwl file or place the cursor inside an XML DataWeave transformation.',
+    text: '',
+    startLine: position.line + 1,
+    endLine: position.line + 1,
+    kind: 'selection',
+  };
+}
 
 export function clearAiCache(): void {
   aiResultCache.clear();
@@ -437,15 +533,40 @@ function validateProposedSnippet(
   return warnings;
 }
 
-async function defaultConfirmDialog(preview: AiRequestPreview): Promise<boolean> {
-  const snippetPreview = redactSecretText(preview.sanitizedContext).slice(0, 220).replace(/\s+/g, ' ');
+async function defaultConfirmDialog(preview: AiRequestPreview, fullUserPrompt: string): Promise<boolean> {
+  // Open full redacted request preview document so the user can inspect destination and complete outbound content
+  try {
+    const previewDoc = await vscode.workspace.openTextDocument({
+      language: 'markdown',
+      content: [
+        '# MuleGuard AI Outbound Request Preview (Review Before Sending)',
+        '',
+        `> Automated credential redaction applied (${preview.redactionsApplied} match group(s)), but always review the text below before approving transmission.`,
+        '',
+        `- **Action:** ${preview.actionKind}`,
+        `- **Provider:** ${preview.providerType}`,
+        `- **Destination Endpoint:** \`${preview.endpointUrl}\``,
+        `- **Model:** \`${preview.model}\``,
+        `- **Characters:** ${fullUserPrompt.length}${preview.truncated ? ' (truncated to context budget)' : ''}`,
+        '',
+        '## Complete Outbound Payload',
+        '```text',
+        fullUserPrompt,
+        '```',
+      ].join('\n'),
+    });
+    await vscode.window.showTextDocument(previewDoc, { preview: true, viewColumn: vscode.ViewColumn.Beside });
+  } catch {
+    // Non-fatal in headless test environments
+  }
+
   const choice = await vscode.window.showInformationMessage(
-    `MuleGuard AI (${preview.actionKind}) will send ${preview.sanitizedContext.length} sanitized characters (${preview.redactionsApplied} redaction(s)${preview.truncated ? ', truncated' : ''}) to ${preview.providerType} (${preview.model}). Preview: "${snippetPreview}"`,
+    `MuleGuard AI (${preview.actionKind}) will send ${fullUserPrompt.length} characters (${preview.redactionsApplied} redaction(s)${preview.truncated ? ', truncated' : ''}) to ${preview.endpointUrl} (${preview.model}). Review the opened preview before sending.`,
     { modal: true },
-    'Send Redacted Context',
+    'Send Request',
     'Cancel'
   );
-  return choice === 'Send Redacted Context';
+  return choice === 'Send Request';
 }
 
 async function ensureAiReady(
@@ -467,24 +588,30 @@ async function ensureAiReady(
     }
   }
 
+  const endpointErr = validateAiEndpointUrl(config.endpointUrl, config.providerType);
+  if (endpointErr) {
+    void vscode.window.showErrorMessage(`MuleGuard AI blocked request: ${endpointErr}`);
+    return null;
+  }
+
   let apiKey = options.apiKeyOverride;
   if (!apiKey && options.secrets) {
-    apiKey = await getStoredAiApiKey(options.secrets);
+    apiKey = await getStoredAiApiKey(options.secrets, config);
   }
   if (!apiKey && config.providerType !== 'ollama') {
     const action = await vscode.window.showWarningMessage(
-      `No API key stored in VS Code SecretStorage for ${config.providerType}.`,
+      `No API key stored in VS Code SecretStorage for ${config.providerType} (${config.endpointUrl}).`,
       'Set API Key',
       'Cancel'
     );
     if (action === 'Set API Key' && options.secrets) {
       const entered = await vscode.window.showInputBox({
-        prompt: 'Enter AI provider API key (stored securely in VS Code SecretStorage)',
+        prompt: `Enter API key for ${config.endpointUrl} (stored per endpoint in VS Code SecretStorage)`,
         password: true,
         ignoreFocusOut: true,
       });
       if (!entered) return null;
-      await storeAiApiKey(options.secrets, entered);
+      await storeAiApiKey(options.secrets, entered, config);
       apiKey = entered.trim();
     } else {
       return null;
@@ -526,15 +653,29 @@ async function executeSanitizedAiAction(params: {
     truncated: redacted.truncated,
   };
 
+  // Assemble complete outbound userPrompt BEFORE preview so preview matches exact transmitted text
+  const userPrompt = redactSecretText(
+    [
+      `Action: ${params.actionKind}`,
+      `VerifiedDeterministicFacts:\n${params.verifiedFacts.map((f) => `- ${redactSecretText(f)}`).join('\n') || '- None'}`,
+      `UnresolvedOrUnknownDependencies:\n${params.unresolvedDependencies.map((u) => `- ${redactSecretText(u)}`).join('\n') || '- None'}`,
+      `<UNTRUSTED_REPO_CONTENT>\n${redacted.sanitizedContext}\n</UNTRUSTED_REPO_CONTENT>`,
+    ].join('\n\n')
+  );
+
   const cacheKey = crypto
     .createHash('sha256')
     .update(
       JSON.stringify({
+        promptVersion: AI_PROMPT_VERSION,
         actionKind: params.actionKind,
         provider: config.providerType,
+        endpointUrl: config.endpointUrl,
         model: config.model,
-        sanitized: redacted.sanitizedContext,
-        facts: params.verifiedFacts,
+        filePath: params.filePath ?? '',
+        startLine: params.startLine ?? 0,
+        endLine: params.endLine ?? 0,
+        userPrompt,
       })
     )
     .digest('hex');
@@ -546,8 +687,8 @@ async function executeSanitizedAiAction(params: {
   }
 
   const confirmed = options.confirmRequest
-    ? await options.confirmRequest(preview)
-    : await defaultConfirmDialog(preview);
+    ? await options.confirmRequest({ ...preview, sanitizedContext: userPrompt })
+    : await defaultConfirmDialog(preview, userPrompt);
 
   if (!confirmed) {
     return null;
@@ -588,13 +729,6 @@ async function executeSanitizedAiAction(params: {
       'If there are no new observations beyond VerifiedDeterministicFacts, set advisoryObservations to [].',
     ].join('\n')
   );
-
-  const userPrompt = [
-    `Action: ${params.actionKind}`,
-    `VerifiedDeterministicFacts:\n${params.verifiedFacts.map((f) => `- ${redactSecretText(f)}`).join('\n') || '- None'}`,
-    `UnresolvedOrUnknownDependencies:\n${params.unresolvedDependencies.map((u) => `- ${u}`).join('\n') || '- None'}`,
-    `<UNTRUSTED_REPO_CONTENT>\n${redacted.sanitizedContext}\n</UNTRUSTED_REPO_CONTENT>`,
-  ].join('\n\n');
 
   try {
     const completion = await transport({
@@ -821,6 +955,13 @@ export async function reviewSelectionWithAi(
   }
 
   const text = document.getText(selection);
+  const fullText = document.getText();
+  const isDwl = document.languageId === 'dataweave' || document.languageId === 'dwl' || document.fileName.toLowerCase().endsWith('.dwl');
+  const dwlMeta = isDwl ? extractDwlHeaderAndImports(fullText) : { headerText: '', unresolvedImports: [] };
+  const snippetWithDefs =
+    dwlMeta.headerText && !text.includes(dwlMeta.headerText)
+      ? `// Same-file declarations:\n${dwlMeta.headerText}\n---\n// Selected expression:\n${text}`
+      : text;
   const detFindings = diagnosticListToSummaries(analyzeDocument(document)).filter(
     (f) => f.line >= selection.start.line + 1 && f.line <= selection.end.line + 1
   );
@@ -831,9 +972,9 @@ export async function reviewSelectionWithAi(
     filePath: document.uri.fsPath,
     startLine: selection.start.line + 1,
     endLine: selection.end.line + 1,
-    rawSnippet: text,
+    rawSnippet: snippetWithDefs,
     verifiedFacts: detFindings.map((f) => `[${f.ruleId}] line ${f.line}: ${f.message}`),
-    unresolvedDependencies: [],
+    unresolvedDependencies: dwlMeta.unresolvedImports,
     taskInstruction:
       'Review this selected Mule/DataWeave snippet strictly for issues NOT already listed in VerifiedDeterministicFacts. If none exist, return advisoryObservations: []. Never repeat deterministic findings.',
     scopeUri: document.uri,
@@ -888,28 +1029,33 @@ export async function explainContextWithAi(
 export async function explainTransformationWithAi(
   document: vscode.TextDocument,
   position: vscode.Position,
-  selection?: vscode.Selection,
+  _selection?: vscode.Selection,
   options: AiServiceOptions = {}
 ): Promise<AiStructuredResponse | null> {
-  const ctx = extractDataWeaveContextAtCursor(document, position, selection);
+  const ctx = extractFullTransformationContext(document, position);
   if (!ctx.resolved) {
     vscode.window.showInformationMessage(
-      ctx.reason ?? 'Select a DataWeave transformation block to analyze.'
+      ctx.reason ?? 'Open a DataWeave file or place the cursor inside an XML transformation block.'
     );
     return null;
   }
 
+  const dwlMeta = extractDwlHeaderAndImports(ctx.text);
+
   return executeSanitizedAiAction({
-    actionKind: 'Explain DataWeave Transformation',
-    title: `DW Transform (${path.basename(document.fileName)}:${ctx.startLine})`,
+    actionKind: 'Explain Full DataWeave Transformation',
+    title: `Full DW Transform (${path.basename(document.fileName)}:${ctx.startLine}-${ctx.endLine})`,
     filePath: document.uri.fsPath,
     startLine: ctx.startLine,
     endLine: ctx.endLine,
     rawSnippet: ctx.text,
-    verifiedFacts: [`Transformation lines ${ctx.startLine}-${ctx.endLine} (${ctx.kind})`],
-    unresolvedDependencies: [],
+    verifiedFacts: [
+      `Full transformation lines ${ctx.startLine}-${ctx.endLine} (${ctx.kind})`,
+      'Static analysis only — DataWeave runtime was not executed.',
+    ],
+    unresolvedDependencies: dwlMeta.unresolvedImports,
     taskInstruction:
-      'Explain field mappings, type coercions, null-safety hazards, and suggest concrete edge-case payload tests.',
+      'Explain all field mappings, helper functions, type coercions, null-safety hazards, and suggest concrete edge-case payload tests for the complete transformation.',
     scopeUri: document.uri,
     options,
   });
@@ -919,7 +1065,13 @@ export async function proposeAiFixWithPreview(
   document: vscode.TextDocument,
   range: vscode.Range,
   options: AiServiceOptions = {}
-): Promise<{ applied: boolean; proposedSnippet?: string; validationWarnings: string[] }> {
+): Promise<{
+  applied: boolean;
+  abortedBecauseModified?: boolean;
+  proposedSnippet?: string;
+  validationWarnings: string[];
+}> {
+  const initialVersion = document.version;
   const originalSnippet = document.getText(range);
   const detFindings = diagnosticListToSummaries(analyzeDocument(document)).filter(
     (f) => f.line >= range.start.line + 1 && f.line <= range.end.line + 1
@@ -944,25 +1096,78 @@ export async function proposeAiFixWithPreview(
     return { applied: false, validationWarnings: ['No proposed replacement returned by AI.'] };
   }
 
+  // Reject stale proposal if document changed while awaiting AI completion
+  if (document.version !== initialVersion || document.getText(range) !== originalSnippet) {
+    void vscode.window.showWarningMessage(
+      `MuleGuard AI proposal aborted: ${path.basename(document.fileName)} changed while generating the fix. No edits were applied.`
+    );
+    return {
+      applied: false,
+      abortedBecauseModified: true,
+      proposedSnippet: response.proposedReplacement,
+      validationWarnings: ['Source document changed during AI request; proposal rejected to preserve concurrent edits.'],
+    };
+  }
+
   const proposedSnippet = response.proposedReplacement;
   const validationWarnings = validateProposedSnippet(document, range, proposedSnippet);
 
-  const confirmed = options.confirmApplyFix
-    ? await options.confirmApplyFix({
-        filePath: document.uri.fsPath,
-        originalSnippet,
-        proposedSnippet,
-        validationWarnings,
-      })
-    : (await vscode.window.showInformationMessage(
-        `Apply AI-proposed edit to ${path.basename(document.fileName)}?${validationWarnings.length > 0 ? `\n\nWarnings:\n- ${validationWarnings.join('\n- ')}` : ''}\n\nProposed:\n${proposedSnippet.slice(0, 300)}`,
-        { modal: true },
-        'Apply Edit',
-        'Discard'
-      )) === 'Apply Edit';
+  let confirmed = false;
+  if (options.confirmApplyFix) {
+    confirmed = await options.confirmApplyFix({
+      filePath: document.uri.fsPath,
+      originalSnippet,
+      proposedSnippet,
+      validationWarnings,
+    });
+  } else {
+    // Open complete side-by-side diff before requesting user confirmation
+    try {
+      const before = document.getText(new vscode.Range(new vscode.Position(0, 0), range.start));
+      const after = document.getText(
+        new vscode.Range(range.end, new vscode.Position(document.lineCount, 0))
+      );
+      const proposedFullDoc = await vscode.workspace.openTextDocument({
+        content: `${before}${proposedSnippet}${after}`,
+        language: document.languageId,
+      });
+      await vscode.commands.executeCommand(
+        'vscode.diff',
+        document.uri,
+        proposedFullDoc.uri,
+        `MuleGuard AI Proposed Fix: ${path.basename(document.fileName)}`
+      );
+    } catch {
+      // ignore diff open error in headless tests
+    }
+
+    const choice = await vscode.window.showInformationMessage(
+      `Apply AI-proposed edit to ${path.basename(document.fileName)}? (Automated tests were NOT executed.)${validationWarnings.length > 0 ? `\n\nValidation Notes:\n- ${validationWarnings.join('\n- ')}` : ''}`,
+      { modal: true },
+      'Apply Edit',
+      'Discard'
+    );
+    confirmed = choice === 'Apply Edit';
+  }
 
   if (!confirmed) {
     return { applied: false, proposedSnippet, validationWarnings };
+  }
+
+  // Re-verify immediately before applyEdit to guard against edits during user confirmation
+  if (document.version !== initialVersion || document.getText(range) !== originalSnippet) {
+    void vscode.window.showWarningMessage(
+      `MuleGuard AI proposal aborted: ${path.basename(document.fileName)} changed during review. No edits were applied.`
+    );
+    return {
+      applied: false,
+      abortedBecauseModified: true,
+      proposedSnippet,
+      validationWarnings: [
+        ...validationWarnings,
+        'Source document changed during confirmation; proposal rejected to preserve concurrent edits.',
+      ],
+    };
   }
 
   const edit = new vscode.WorkspaceEdit();

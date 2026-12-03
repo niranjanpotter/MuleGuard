@@ -186,20 +186,61 @@ function makeVirtualDocument(filePath: string, content: string): vscode.TextDocu
 
 export class MuleGuardMcpHandler {
   private readonly allowedRoots: string[];
+  private readonly canonicalRoots: string[];
 
   constructor(allowedRoots: string[]) {
     this.allowedRoots = allowedRoots.map((r) => path.resolve(r));
+    this.canonicalRoots = this.allowedRoots.map((r) => this.safeCanonicalPath(r));
   }
 
-  public isPathAllowed(candidatePath: string): boolean {
+  /**
+   * Resolves symlinks and Windows directory junctions via `fs.realpathSync` so links
+   * cannot escape allowed workspace roots. If the leaf does not yet exist, canonicalizes
+   * the nearest existing ancestor and re-appends the remaining relative segments.
+   */
+  private safeCanonicalPath(candidatePath: string): string {
     const resolved = path.resolve(candidatePath);
-    for (const root of this.allowedRoots) {
-      const rel = path.relative(root, resolved);
+    try {
+      return fs.realpathSync(resolved);
+    } catch {
+      const trailing: string[] = [];
+      let current = resolved;
+      while (true) {
+        const parent = path.dirname(current);
+        if (parent === current) {
+          return resolved;
+        }
+        trailing.unshift(path.basename(current));
+        current = parent;
+        try {
+          const realParent = fs.realpathSync(current);
+          return path.resolve(realParent, ...trailing);
+        } catch {
+          // continue walking up
+        }
+      }
+    }
+  }
+
+  private isInsideRootList(targetPath: string, roots: string[]): boolean {
+    const normTarget = process.platform === 'win32' ? targetPath.toLowerCase() : targetPath;
+    for (const root of roots) {
+      const normRoot = process.platform === 'win32' ? root.toLowerCase() : root;
+      const rel = path.relative(normRoot, normTarget);
       if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
         return true;
       }
     }
     return false;
+  }
+
+  public isPathAllowed(candidatePath: string): boolean {
+    const lexical = path.resolve(candidatePath);
+    if (!this.isInsideRootList(lexical, this.allowedRoots)) {
+      return false;
+    }
+    const canonical = this.safeCanonicalPath(lexical);
+    return this.isInsideRootList(canonical, this.canonicalRoots);
   }
 
   private assertAllowedPath(candidatePath: unknown, label: string): string {
@@ -208,9 +249,9 @@ export class MuleGuardMcpHandler {
     }
     const resolved = path.resolve(candidatePath);
     if (!this.isPathAllowed(resolved)) {
-      throw new Error(`Access denied: '${label}' is outside allowed workspace roots.`);
+      throw new Error(`Access denied: '${label}' is outside allowed workspace roots (including canonical symlink/junction checks).`);
     }
-    return resolved;
+    return this.safeCanonicalPath(resolved);
   }
 
   private redactPayload<T>(value: T): T {
@@ -408,7 +449,7 @@ export class MuleGuardMcpHandler {
             capabilities: { tools: {} },
             serverInfo: {
               name: 'muleguard-mcp-readonly',
-              version: '1.2.0',
+              version: '1.1.1',
             },
           },
         };

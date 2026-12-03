@@ -5,6 +5,24 @@ All notable changes to **MuleGuard** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Added
+- **RAML 1.0 Contract Review (`src/raml/`, `muleguard.reviewRaml`, `Ctrl+Alt+M, L` / `Cmd+Alt+M, L`):**
+  - Standalone RAML-only workspace support (no `pom.xml` or `src/main/mule` required) plus Mule API projects.
+  - Real YAML 1.2 AST parser (`yaml`) with `!include` tag resolution, `uses:` library namespaces, `exchange_modules/` package-root support, duplicate-key detection, bounded file/depth/byte limits, canonical symlink/junction boundary guards, and recursive DataType safety.
+  - Added deterministic rules `RAML-001` through `RAML-010` to `src/ruleRegistry.ts` and `docs/RULES.md`, including semantic contract diffing (`RAML-008` request-breaking, `RAML-009` response-breaking, `not-comparable` on missing dependencies), secret redaction in examples/reports/SARIF, and optional APIkit media-type route alignment (`RAML-010`).
+
+### Fixed
+- **Secret Redaction Across JSON, YAML, Properties & AI Payloads (`V120-01`):** Extended `redactSecretText` (`src/types.ts`) and Maven `ReportGenerator.redactSecrets` to redact quoted JSON/DWL keys, unquoted YAML keys, and properties assignments while preserving `${...}`, `#[...]`, and `![...]` expressions. Assembled and redacted full AI prompts before preview (`aiReviewService.ts`).
+- **MCP Canonical Path & Junction Guard (`V120-02`):** Canonicalized `allowedRoots` and candidate paths via `fs.realpathSync` in `src/mcpServer.ts` so symlinks and Windows directory junctions cannot escape workspace boundaries.
+- **AI Fix Preview Stale-Edit Protection & Full Diff (`V120-03`):** Captured `initialVersion` and `initialRangeText` before AI dispatch in `proposeAiFixWithPreview`, opened a full `vscode.diff` before confirmation, and aborted cleanly if the document changed concurrently.
+- **Change-Review 1-to-1 Occurrence Matching & Base/Target Isolation (`V120-04`, `V120-05`, `V120-06`, `V120-10`):** Replaced set membership with 1-to-1 consumed base finding matching, built separate `baseAppIndex` and `targetAppIndex` snapshots from git refs/staged index/working tree, expanded review scope to unchanged callers when shared flows or error handlers are deleted/modified, and exposed the comparison mode picker on `muleguard.reviewChanges` and `muleguard.showChangeImpact`.
+- **Recursive XML Branch Graph for `<choice>` & `<scatter-gather>` (`V120-07`, `V120-13`):** Replaced flat tag scanning with balanced recursive XML scope walking in `src/flowDiagramGenerator.ts` so conditional and parallel branches never chain serially, and added environment selection plus honest application-scoped / unresolved-external labeling.
+- **Imported Dependency Error-Handler Checklist & Strict `<import>` Visibility (`V120-08`, `V120-14`):** Wired `buildIndexForRoots` into `codeReviewEngine.ts` so checklist rows 24 & 25 honor imported dependency error handlers, and restricted `dependencyResolver.ts` so dependency JAR XML is only exposed when explicitly imported via `<import file="..."/>`.
+- **Maven Zero-Evaluated Score Guard (`V120-09`):** Tracked `evaluatedFileCount` in `RuleEngine.java` and `CheckMojo.java` so `ReportGenerator.calculateQualityScore` returns `-1` (`insufficient` gray badge) when zero files are evaluated.
+- **AI Full Transformation Context & Endpoint-Scoped Credentials (`V120-11`, `V120-12`):** Included same-file DataWeave headers/functions/imports and complete `<ee:transform>` blocks in `explainTransformationWithAi`, scoped `SecretStorage` keys per endpoint URL, validated HTTPS/localhost endpoints, and included prompt version + endpoint + range in AI cache keys.
+- **APIkit Media-Type Route Parsing (`V120-15`):** Added `parseApikitRouteName` across TypeScript (`workspaceIndex.ts`, `diagnostics.ts`) and Java (`WorkspaceIndex.java`) to support both `method:\path:config` and `method:\path:media\type:config` route flows.
+
 ## [1.2.0] - 2026-12-01
 ### Security & Trust Fixes
 - **Honest Checklist & Scoring (`codeReviewEngine.ts`, `executiveReview.ts`, `badgeGenerator.ts`):** Unimplemented checklist rows now report `NOT_EVALUATED`, inapplicable checks report `NOT_APPLICABLE`, and scoring excludes both (`insufficient` gray badge when zero rules evaluated). Removed `"Production Ready"` overclaims, escaped all HTML values, and set `enableScripts: false` + strict CSP on Executive Dashboard.

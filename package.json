@@ -2,7 +2,7 @@
   "name": "muleguard",
   "displayName": "MuleGuard -- MuleSoft Code Review",
   "description": "Real-time linting, security scanning, connector & DataWeave hover intelligence, change-impact review, offline flow diagrams, opt-in AI assistance, and structured code review for MuleSoft Mule 4 applications.",
-  "version": "1.2.0",
+  "version": "1.1.1",
   "publisher": "niranjanpotter",
   "license": "MIT",
   "icon": "icon.png",
@@ -31,6 +31,7 @@
     "mule4",
     "dataweave",
     "dwl",
+    "raml",
     "linter",
     "security",
     "compliance",
@@ -42,7 +43,8 @@
     "onLanguage:dataweave",
     "workspaceContains:mule-artifact.json",
     "workspaceContains:**/src/main/mule/*.xml",
-    "workspaceContains:**/*.dwl"
+    "workspaceContains:**/*.dwl",
+    "workspaceContains:**/*.raml"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -208,6 +210,11 @@
         "command": "muleguard.ai.summarizeReview",
         "title": "MuleGuard AI: Summarize Code Review",
         "category": "MuleGuard"
+      },
+      {
+        "command": "muleguard.reviewRaml",
+        "title": "MuleGuard: Review RAML Contract",
+        "category": "MuleGuard"
       }
     ],
     "menus": {
@@ -243,6 +250,11 @@
           "command": "muleguard.generateFlowDiagram",
           "when": "editorLangId == xml",
           "group": "muleguard@4"
+        },
+        {
+          "command": "muleguard.reviewRaml",
+          "when": "resourceExtname == .raml",
+          "group": "muleguard@5"
         }
       ]
     },
@@ -328,6 +340,11 @@
         "command": "muleguard.showChangeImpact",
         "key": "ctrl+alt+m i",
         "mac": "cmd+alt+m i"
+      },
+      {
+        "command": "muleguard.reviewRaml",
+        "key": "ctrl+alt+m l",
+        "mac": "cmd+alt+m l"
       }
     ],
     "walkthroughs": [
@@ -340,19 +357,25 @@
             "id": "muleguard.step1",
             "title": "Real-time Linting & Quality Guardrails",
             "description": "Open any Mule XML or DataWeave file. MuleGuard immediately displays inline squiggles for hardcoded credentials, missing error handlers, log levels, and performance antipatterns.",
-            "media": { "markdown": "README.md" }
+            "media": {
+              "markdown": "README.md"
+            }
           },
           {
             "id": "muleguard.step2",
             "title": "Connector Intelligence & Hover Tooltips",
             "description": "Hover over any Mule connector (<http:request>, <db:select>, <ee:transform>) to see human-readable explanations, runtime execution models, and Anypoint doc links.",
-            "media": { "markdown": "README.md" }
+            "media": {
+              "markdown": "README.md"
+            }
           },
           {
             "id": "muleguard.step3",
             "title": "Review Changes, Run Audit, or Generate Diagrams",
             "description": "Press `Ctrl+Alt+M C` (`Cmd+Alt+M C` on macOS) to review Git changes, `Ctrl+Alt+M R` to run the full code review, or `Ctrl+Alt+M G` to generate an interactive offline Flow Diagram HTML guide.",
-            "media": { "markdown": "README.md" }
+            "media": {
+              "markdown": "README.md"
+            }
           }
         ]
       }
@@ -372,25 +395,49 @@
         },
         "muleguard.exclude": {
           "type": "array",
-          "items": { "type": "string" },
-          "default": ["**/src/test/**", "**/target/**", "**/.mule/**", "**/.tooling-project/**", "**/node_modules/**", "**/out/**", "**/dist/**", "**/.git/**"],
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "**/src/test/**",
+            "**/target/**",
+            "**/.mule/**",
+            "**/.tooling-project/**",
+            "**/node_modules/**",
+            "**/out/**",
+            "**/dist/**",
+            "**/.git/**"
+          ],
           "description": "Glob patterns excluded from MuleGuard workspace scanning."
         },
         "muleguard.secretProviders": {
           "type": "array",
-          "items": { "type": "string" },
-          "default": ["secure::", "aws-secrets::", "aws-s3::"],
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "secure::",
+            "aws-secrets::",
+            "aws-s3::"
+          ],
           "description": "Known-safe property provider prefixes recognized by secret scanning rules."
         },
         "muleguard.naming.ignorePatterns": {
           "type": "array",
-          "items": { "type": "string" },
-          "default": ["^(get|post|put|patch|delete|head|options):\\\\", "-main$"],
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "^(get|post|put|patch|delete|head|options):\\\\",
+            "-main$"
+          ],
           "description": "Regex patterns ignored by BP-01 flow naming checks (e.g. APIkit routes)."
         },
         "muleguard.logging.acceptedFlows": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "default": [],
           "description": "Flow-ref names or glob patterns explicitly configured by your team as satisfying MG003 start-of-flow logging."
         },
@@ -406,8 +453,23 @@
         },
         "muleguard.environments": {
           "type": "array",
-          "items": { "type": "string" },
-          "default": ["dev", "development", "test", "qa", "sit", "uat", "sandbox", "stage", "staging", "prod", "production", "local"],
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "dev",
+            "development",
+            "test",
+            "qa",
+            "sit",
+            "uat",
+            "sandbox",
+            "stage",
+            "staging",
+            "prod",
+            "production",
+            "local"
+          ],
           "description": "Environment folder and config name segments used for grouping and sorting."
         },
         "muleguard.referenceEnvironment": {
@@ -435,11 +497,24 @@
           "items": {
             "type": "object",
             "properties": {
-              "kind": { "type": "string", "enum": ["flow", "error-handler"] },
-              "name": { "type": "string" },
-              "source": { "type": "string" }
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "flow",
+                  "error-handler"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              }
             },
-            "required": ["kind", "name"]
+            "required": [
+              "kind",
+              "name"
+            ]
           },
           "default": [],
           "description": "Explicitly declared external Mule flows or global error handlers provided by shared organizational libraries."
@@ -461,7 +536,11 @@
         },
         "muleguard.ai.provider": {
           "type": "string",
-          "enum": ["openai-compatible", "ollama", "custom"],
+          "enum": [
+            "openai-compatible",
+            "ollama",
+            "custom"
+          ],
           "default": "openai-compatible",
           "description": "AI completion endpoint protocol."
         },
@@ -502,5 +581,8 @@
     "@types/node": "^20.11.0",
     "@types/vscode": "^1.85.0",
     "typescript": "^5.7.0"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
   }
 }

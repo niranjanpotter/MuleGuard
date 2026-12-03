@@ -23,6 +23,12 @@ public class RuleEngine {
     private static final Pattern DW_MEMBER_PATTERN = Pattern.compile("\\b(payload|vars|attributes)((?:\\??\\.[A-Za-z_][\\w$]*|\\[\\d+\\]){2,})");
     private static final Pattern FIXTURE_PATH_PATTERN = Pattern.compile("(?:^|[/\\\\])(?:src[/\\\\]test|sample|samples|fixtures|examples)(?:[/\\\\]|$)", Pattern.CASE_INSENSITIVE);
 
+    private int lastEvaluatedFileCount = 0;
+
+    public int getLastEvaluatedFileCount() {
+        return lastEvaluatedFileCount;
+    }
+
     public List<Finding> scanProject(File baseDir) {
         ConfigLoader config = ConfigLoader.load(baseDir);
 
@@ -32,6 +38,7 @@ public class RuleEngine {
         List<File> configFiles = new ArrayList<File>();
 
         findFiles(baseDir, baseDir, muleXmlFiles, munitXmlFiles, dwlFiles, configFiles);
+        this.lastEvaluatedFileCount = muleXmlFiles.size() + dwlFiles.size() + configFiles.size();
 
         WorkspaceIndex index = WorkspaceIndex.build(muleXmlFiles, munitXmlFiles);
         List<Finding> rawFindings = new ArrayList<Finding>();

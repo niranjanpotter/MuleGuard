@@ -5,7 +5,12 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { detectMuleAppRoot } from './codeReviewEngine';
 import { getResolvedConfig, isExcludedFilePath } from './config';
-import { extractMuleImports, parsePomXml, PomParseResult } from './dependencyResolver';
+import {
+  extractMuleImports,
+  inspectAppDependencies,
+  parsePomXml,
+  PomParseResult,
+} from './dependencyResolver';
 import { analyzeDocument, extractFlows, maskXmlComments } from './diagnostics';
 import { redactSecretText } from './types';
 import {
@@ -13,6 +18,7 @@ import {
   buildIndexForRoots,
   evaluateFlowMUnitCoverage,
   getAppIndexForUri,
+  indexXmlTextIntoApp,
 } from './workspaceIndex';
 
 export type ReviewComparisonMode = 'working-tree' | 'staged' | 'branch' | 'no-git';
@@ -331,9 +337,97 @@ export function buildReviewSarifJson(report: ReviewChangesReport): string {
 }
 
 /**
+ * Builds an isolated AppIndex strictly from a Git revision (`resolvedBaseRef`) or the staged index (`:`),
+ * so base and target evaluations never contaminate each other (V120-05).
+ */
+function buildAppIndexFromGitSnapshot(
+  absRoot: string,
+  gitRoot: string,
+  refSpec: string, // e.g. 'HEAD', '<sha>', or ':' for staged index
+  configuredMavenRepo?: string
+): { appIndex: AppIndex; errors: string[] } {
+  const errors: string[] = [];
+  const appIndex: AppIndex = {
+    appRoot: absRoot,
+    flows: new Map(),
+    globalErrorHandlers: new Map(),
+    munitEvidence: {
+      suiteCount: 0,
+      directExecutionTargets: new Set(),
+      mockedOnlyTargets: new Set(),
+      httpRequests: [],
+      measuredCoveredFlows: new Set(),
+    },
+    callers: new Map(),
+    imports: [],
+    scanErrors: [],
+    builtAt: Date.now(),
+  };
+
+  const listArgs =
+    refSpec === ':'
+      ? ['ls-files', '--cached', '--', absRoot]
+      : ['ls-tree', '-r', '--name-only', refSpec, '--', absRoot];
+  const listRes = execGit(gitRoot, listArgs);
+  if (!listRes.ok) {
+    errors.push(`Failed listing files at snapshot '${refSpec}': ${listRes.error ?? 'unknown'}`);
+    return { appIndex, errors };
+  }
+
+  const gitFiles = listRes.stdout
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  for (const gitRel of gitFiles) {
+    const absFile = path.resolve(gitRoot, gitRel);
+    const relFromApp = path.relative(absRoot, absFile).replace(/\\/g, '/');
+    const lowerRel = relFromApp.toLowerCase();
+
+    if (!lowerRel.endsWith('.xml')) continue;
+    const showArg = refSpec === ':' ? `:${gitRel}` : `${refSpec}:${gitRel}`;
+    const showRes = execGit(gitRoot, ['show', showArg]);
+    if (!showRes.ok) {
+      errors.push(`Could not read '${relFromApp}' at snapshot '${refSpec}'.`);
+      continue;
+    }
+
+    if (lowerRel.startsWith('src/main/mule/')) {
+      indexXmlTextIntoApp(showRes.stdout, vscode.Uri.file(absFile), appIndex);
+    } else if (lowerRel.startsWith('src/test/munit/')) {
+      appIndex.munitEvidence.suiteCount++;
+      const masked = maskXmlComments(showRes.stdout);
+      for (const execBlock of masked.matchAll(/<munit:execution\b[^>]*>([\s\S]*?)<\/munit:execution\s*>/gi)) {
+        for (const fm of execBlock[1].matchAll(/<flow-ref\s+[^>]*?(?<![\w:-])name\s*=\s*["']([^"']+)["']/gi)) {
+          const target = fm[1].trim();
+          if (target && !target.startsWith('#[')) {
+            appIndex.munitEvidence.directExecutionTargets.add(target);
+          }
+        }
+      }
+    }
+  }
+
+  // Inspect pom.xml dependencies from the exact snapshot
+  const pomGitRel = path.relative(gitRoot, path.join(absRoot, 'pom.xml')).replace(/\\/g, '/');
+  const pomShow = execGit(gitRoot, ['show', refSpec === ':' ? `:${pomGitRel}` : `${refSpec}:${pomGitRel}`]);
+  if (pomShow.ok) {
+    const tmpDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'mg-snap-pom-'));
+    try {
+      fs.writeFileSync(path.join(tmpDir, 'pom.xml'), pomShow.stdout, 'utf8');
+      appIndex.dependencies = inspectAppDependencies(tmpDir, appIndex.imports, configuredMavenRepo);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+
+  return { appIndex, errors };
+}
+
+/**
  * Core deterministic "Review my changes" workflow (Section 5.3).
- * Compares explicit base vs target snapshots, traces impacted flows/entry points & test gaps,
- * and never marks findings resolved if base-side analysis failed.
+ * Compares independent base vs target snapshots, expands scope to impacted unchanged callers,
+ * performs strict 1-to-1 finding classification, and never marks findings resolved if base-side analysis failed.
  */
 export async function runReviewChanges(options: {
   appRoot: string;
@@ -345,9 +439,10 @@ export async function runReviewChanges(options: {
   const cfg = getResolvedConfig(vscode.Uri.file(appRoot));
   const absRoot = path.resolve(appRoot);
   const wsIndex = await buildIndexForRoots([absRoot]);
-  const appIndex = getAppIndexForUri(wsIndex, absRoot)!;
+  let targetAppIndex: AppIndex = getAppIndexForUri(wsIndex, absRoot)!;
+  let baseAppIndex: AppIndex | undefined;
 
-  const baseErrors: string[] = [...appIndex.scanErrors];
+  const baseErrors: string[] = [...targetAppIndex.scanErrors];
   const changedFiles: ChangedFileEntry[] = [];
   let baseRefLabel = 'None (Project Snapshot)';
   let targetLabel = 'Working Tree + Open Buffers';
@@ -372,6 +467,17 @@ export async function runReviewChanges(options: {
       targetLabel = 'Staged Index (--cached)';
     } else {
       baseRefLabel = 'HEAD';
+    }
+
+    // V120-05: Build independent base snapshot index and (for staged mode) independent staged target index!
+    const baseSnap = buildAppIndexFromGitSnapshot(absRoot, gitRoot, resolvedBaseRef, cfg.mavenRepository);
+    baseAppIndex = baseSnap.appIndex;
+    baseErrors.push(...baseSnap.errors);
+
+    if (mode === 'staged') {
+      const stagedSnap = buildAppIndexFromGitSnapshot(absRoot, gitRoot, ':', cfg.mavenRepository);
+      targetAppIndex = stagedSnap.appIndex;
+      baseErrors.push(...stagedSnap.errors);
     }
 
     const diffArgs =
@@ -426,12 +532,12 @@ export async function runReviewChanges(options: {
     targetLabel = 'Current Project Files';
   }
 
-  // Merge open unsaved buffers inside absRoot into changedFiles if not already listed
-  const openDocs = vscode.workspace.textDocuments ?? [];
+  // Merge open unsaved buffers inside absRoot into changedFiles ONLY when not in staged mode
+  const openDocs = mode === 'staged' ? [] : (vscode.workspace.textDocuments ?? []);
   let includesUnsavedBuffers = false;
   const openBufferMap = new Map<string, string>();
 
-  if (unsavedOverrides) {
+  if (unsavedOverrides && mode !== 'staged') {
     for (const [absP, txt] of unsavedOverrides.entries()) {
       const normAbs = path.resolve(absP);
       if (normAbs.toLowerCase().startsWith(absRoot.toLowerCase())) {
@@ -465,7 +571,66 @@ export async function runReviewChanges(options: {
   const unresolvedDynamicEdges: string[] = [];
   let dependencyChanges: DependencyVersionDelta[] = [];
 
-  for (const entry of changedFiles) {
+  // V120-06: Identify deleted/modified flows & global handlers from base vs target snapshots,
+  // and expand review scope to include unchanged caller files that reference them!
+  const filesToInspect: ChangedFileEntry[] = [...changedFiles];
+  const inspectedRelPaths = new Set(changedFiles.map((c) => c.path.toLowerCase()));
+
+  if (baseAppIndex) {
+    const deletedOrRemovedSymbols = new Set<string>();
+    for (const [flowName, baseInfos] of baseAppIndex.flows.entries()) {
+      const targetInfos = targetAppIndex.flows.get(flowName);
+      if (!targetInfos || targetInfos.length === 0) {
+        changedFlowsSet.add(flowName);
+        deletedOrRemovedSymbols.add(flowName);
+      } else {
+        // Also collect flows whose defining file was modified/renamed
+        for (const bi of baseInfos) {
+          const rel = path.relative(absRoot, bi.uri.fsPath).replace(/\\/g, '/').toLowerCase();
+          if (inspectedRelPaths.has(rel)) {
+            changedFlowsSet.add(flowName);
+          }
+        }
+      }
+    }
+
+    // Expand review scope to unchanged caller files referencing any changed or deleted flow/sub-flow
+    const candidateCallers = new Set<string>();
+    for (const sym of changedFlowsSet) {
+      for (const c of baseAppIndex.callers.get(sym) ?? []) candidateCallers.add(c);
+      for (const c of targetAppIndex.callers.get(sym) ?? []) candidateCallers.add(c);
+    }
+    for (const callerFlow of candidateCallers) {
+      const callerInfos = targetAppIndex.flows.get(callerFlow) ?? baseAppIndex.flows.get(callerFlow) ?? [];
+      for (const ci of callerInfos) {
+        const rel = path.relative(absRoot, ci.uri.fsPath).replace(/\\/g, '/');
+        if (!inspectedRelPaths.has(rel.toLowerCase())) {
+          inspectedRelPaths.add(rel.toLowerCase());
+          filesToInspect.push({ status: 'M', path: rel });
+        }
+      }
+    }
+
+    // Also detect deleted global error-handlers and include any unchanged flow file referencing them
+    for (const ehName of baseAppIndex.globalErrorHandlers.keys()) {
+      if (!targetAppIndex.globalErrorHandlers.has(ehName)) {
+        for (const flowList of targetAppIndex.flows.values()) {
+          for (const fl of flowList) {
+            if (fl.errorHandlerRef === ehName) {
+              const rel = path.relative(absRoot, fl.uri.fsPath).replace(/\\/g, '/');
+              if (!inspectedRelPaths.has(rel.toLowerCase())) {
+                inspectedRelPaths.add(rel.toLowerCase());
+                filesToInspect.push({ status: 'M', path: rel });
+              }
+            }
+          }
+        }
+      }
+    }
+    void deletedOrRemovedSymbols;
+  }
+
+  for (const entry of filesToInspect) {
     const absTarget = path.resolve(absRoot, entry.path);
     if (isExcludedFilePath(absTarget, cfg.exclude, absRoot)) {
       continue;
@@ -479,7 +644,7 @@ export async function runReviewChanges(options: {
     // Track which XML flows reference changed DWL scripts dynamically or statically
     if (lower.endsWith('.dwl')) {
       const dwlBase = path.basename(entry.path);
-      for (const [flowName, infos] of appIndex.flows.entries()) {
+      for (const [flowName, infos] of targetAppIndex.flows.entries()) {
         for (const info of infos) {
           try {
             const rawXml =
@@ -556,59 +721,99 @@ export async function runReviewChanges(options: {
       }
     }
 
-    if (lower.endsWith('.xml') && targetText) {
-      const flowsInFile = extractFlows(maskXmlComments(targetText));
-      for (const fl of flowsInFile) {
-        if (fl.name) changedFlowsSet.add(fl.name);
+    if (lower.endsWith('.xml')) {
+      if (targetText) {
+        const flowsInFile = extractFlows(maskXmlComments(targetText));
+        for (const fl of flowsInFile) {
+          if (fl.name) changedFlowsSet.add(fl.name);
+        }
+      }
+      if (baseText && entry.status === 'D') {
+        const baseFlowsInFile = extractFlows(maskXmlComments(baseText));
+        for (const fl of baseFlowsInFile) {
+          if (fl.name) changedFlowsSet.add(fl.name);
+        }
       }
       void extractMuleImports;
     }
 
     const baseDiags =
       baseText !== undefined
-        ? collectDiagnosticsForText(absTarget, entry.oldPath ?? entry.path, baseText, appIndex)
+        ? collectDiagnosticsForText(
+            path.resolve(absRoot, entry.oldPath ?? entry.path),
+            entry.oldPath ?? entry.path,
+            baseText,
+            baseAppIndex ?? targetAppIndex
+          )
         : [];
     const targetDiags =
       targetText !== undefined
-        ? collectDiagnosticsForText(absTarget, entry.path, targetText, appIndex)
+        ? collectDiagnosticsForText(absTarget, entry.path, targetText, targetAppIndex)
         : [];
 
-    // Recompute fingerprints using normalized OLD/NEW path so renames do not create fake new findings!
-    const baseKeySet = new Set(
-      baseDiags.map((b) =>
-        fingerprintDiagnostic(entry.path, b.ruleId, b.message, b.message) + '::' + b.fingerprint
-      )
-    );
-    const baseFingerprints = new Set(baseDiags.map((b) => b.fingerprint));
-    const baseRuleMsgSet = new Set(baseDiags.map((b) => `${b.ruleId}::${b.message}`));
-    const targetRuleMsgSet = new Set(targetDiags.map((t) => `${t.ruleId}::${t.message}`));
-    const targetFingerprints = new Set(targetDiags.map((t) => t.fingerprint));
+    // V120-04: Strict 1-to-1 consumed occurrence matching so newly added duplicate findings
+    // with the same ruleId/message are NEVER falsely collapsed into 'pre-existing'.
+    const basePool = baseDiags.map((b, idx) => ({
+      idx,
+      diag: b,
+      consumed: false,
+      renameAdjustedFp: entry.oldPath
+        ? fingerprintDiagnostic(
+            entry.path,
+            b.ruleId,
+            (baseText?.split(/\r?\n/)[Math.max(0, b.line - 1)] ?? ''),
+            b.message
+          )
+        : b.fingerprint,
+    }));
 
-    for (const td of targetDiags) {
-      const status: ChangeFindingStatus =
-        mode === 'no-git' || baseReadFailed
-          ? 'not-comparable'
-          : baseFingerprints.has(td.fingerprint) ||
-            baseRuleMsgSet.has(`${td.ruleId}::${td.message}`) ||
-            baseKeySet.has(td.fingerprint)
-          ? 'pre-existing'
-          : 'new';
+    const targetStatuses: ChangeFindingStatus[] = new Array(targetDiags.length).fill('new');
+
+    if (mode === 'no-git' || baseReadFailed) {
+      targetStatuses.fill('not-comparable');
+    } else {
+      // Pass 1: Exact fingerprint match (1-to-1)
+      for (let ti = 0; ti < targetDiags.length; ti++) {
+        const td = targetDiags[ti];
+        const matchItem = basePool.find(
+          (bp) => !bp.consumed && (bp.diag.fingerprint === td.fingerprint || bp.renameAdjustedFp === td.fingerprint)
+        );
+        if (matchItem) {
+          matchItem.consumed = true;
+          targetStatuses[ti] = 'pre-existing';
+        }
+      }
+
+      // Pass 2: Consumed 1-to-1 fallback by ruleId + message ONLY for remaining unconsumed base findings
+      for (let ti = 0; ti < targetDiags.length; ti++) {
+        if (targetStatuses[ti] === 'pre-existing') continue;
+        const td = targetDiags[ti];
+        const matchItem = basePool.find(
+          (bp) => !bp.consumed && bp.diag.ruleId === td.ruleId && bp.diag.message === td.message
+        );
+        if (matchItem) {
+          matchItem.consumed = true;
+          targetStatuses[ti] = 'pre-existing';
+        } else {
+          targetStatuses[ti] = 'new';
+        }
+      }
+    }
+
+    for (let ti = 0; ti < targetDiags.length; ti++) {
       classifiedFindings.push({
-        ...td,
-        changeStatus: status,
+        ...targetDiags[ti],
+        changeStatus: targetStatuses[ti],
         affectedFlows: Array.from(changedFlowsSet),
       });
     }
 
-    // Never mark base findings 'resolved' if base analysis failed or file was only deleted without base failure tracking
+    // Never mark base findings 'resolved' if base analysis failed or mode is no-git
     if (!baseReadFailed && mode !== 'no-git') {
-      for (const bd of baseDiags) {
-        if (
-          !targetFingerprints.has(bd.fingerprint) &&
-          !targetRuleMsgSet.has(`${bd.ruleId}::${bd.message}`)
-        ) {
+      for (const bp of basePool) {
+        if (!bp.consumed) {
           classifiedFindings.push({
-            ...bd,
+            ...bp.diag,
             changeStatus: 'resolved',
             affectedFlows: [],
           });
@@ -618,7 +823,7 @@ export async function runReviewChanges(options: {
   }
 
   // If DWL changed or XML changed, also detect impacted entry points
-  const impactedEntryPoints = traceEntryPointsForFlows(Array.from(changedFlowsSet), appIndex);
+  const impactedEntryPoints = traceEntryPointsForFlows(Array.from(changedFlowsSet), targetAppIndex);
 
   const newCount = classifiedFindings.filter((f) => f.changeStatus === 'new').length;
   const resolvedCount = classifiedFindings.filter((f) => f.changeStatus === 'resolved').length;

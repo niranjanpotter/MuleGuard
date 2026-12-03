@@ -1,6 +1,6 @@
 # MuleGuard Rules Reference
 
-Generated from `src/ruleRegistry.ts` (27 deterministic rules). Every rule has a unique ID, default severity, and configuration support via `.muleguard.json` or VS Code settings (`muleguard.*`).
+Generated from `src/ruleRegistry.ts` (37 deterministic rules). Every rule has a unique ID, default severity, and configuration support via `.muleguard.json` or VS Code settings (`muleguard.*`).
 
 ## Core Rules (`MG001` – `MG008`)
 
@@ -43,6 +43,21 @@ Generated from `src/ruleRegistry.ts` (27 deterministic rules). Every rule has a 
 | `S-05` | Error | Deprecated TLS protocols (`SSLv*`, `TLSv1`, `TLSv1.0`, `TLSv1.1`) in `enabledProtocols`. | Restrict `enabledProtocols` to `TLSv1.2,TLSv1.3`. |
 | `S-06` | Warning | Hardcoded `<http:basic-authentication>` `username` or `password`. | Externalize credentials via property placeholders. |
 | `S-07` | Warning | `<logger level="TRACE">` potentially leaking sensitive payloads. | Use `INFO` or configure trace logging safely via `log4j2.xml`. |
+
+## RAML 1.0 Contract Rules (`RAML-001` – `RAML-010`)
+
+| ID | Default Severity | What It Checks | How to Configure / Fix |
+| :--- | :--- | :--- | :--- |
+| `RAML-001` | Error | Invalid `#%RAML 1.0` header/fragment declaration, YAML 1.2 parse error, duplicate keys, missing required API metadata (`title`), or unsupported RAML version. | Fix the RAML 1.0 header, duplicate keys, or YAML structure at the reported line. |
+| `RAML-002` | Error | Missing `!include` or `uses:` library target, cyclic include, case-mismatch filename, path traversal/symlink escape outside allowed roots, or unresolved remote `https://` dependency (`UNKNOWN`). | Ensure included files and `exchange_modules/` packages exist locally inside the project with exact casing. |
+| `RAML-003` | Error | Reference to an undeclared DataType, trait (`is:`), resourceType (`type:`), or `securedBy` securityScheme in the root API or imported libraries. | Declare the referenced type, trait, resourceType, or securityScheme locally or import it via `uses:`. |
+| `RAML-004` | Warning | Inline or `!include` example fails type, required-property, enum, union, or array validation against its declared RAML 1.0 DataType. Sensitive values in examples are redacted. | Update the example payload or DataType schema so they match without leaking real credentials. |
+| `RAML-005` | Warning | Undeclared URI template parameter, missing 2xx/4xx response contract on a method, or missing body type/example. | Declare all `{uriParams}`, define explicit 2xx and error responses, and specify response body types. |
+| `RAML-006` | Warning | Endpoint has no effective `securedBy` scheme or overrides root security with `securedBy: [null]` (anonymous access). | Apply a declared `securityScheme` at root or method level, or explicitly document intentional public endpoints. |
+| `RAML-007` | Information | Insecure `http://` `baseUri`, missing `securitySchemes` definition, or inline credential literal inside a RAML example. | Use `https://` in `baseUri`, define `securitySchemes`, and replace real-looking credentials in examples with synthetic placeholders. |
+| `RAML-008` | Error | Removed resource/method, newly required request property/query parameter/header, narrowed request enum/type, or tightened security compared to the baseline RAML contract. | Preserve backward compatibility for existing API consumers or introduce a new API version. |
+| `RAML-009` | Error | Removed 2xx response status/media type, removed response property, widened nullable/type incompatibly, or removed response enum value compared to the baseline RAML contract. | Keep response fields additive and backward-compatible, or version the contract. |
+| `RAML-010` | Warning | RAML resource/method/media-type operation has no matching APIkit route flow (`method:\path:config` or `method:\path:media\type:config`) in the Mule application, or an orphan APIkit flow has no RAML operation. | Generate or align the APIkit route flow name with the RAML contract and router configuration. |
 
 ## Configuration via `.muleguard.json`
 

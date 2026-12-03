@@ -41,6 +41,7 @@ import { runGenerateFlowDocsCommand } from './flowDocGenerator';
 import { compareDwlAcrossEnvironments, FlowExplorerProvider } from './flowExplorer';
 import { FlowVisualizerPanel } from './flowVisualizer';
 import { MuleGuardHoverProvider, MULE_XML_SELECTOR } from './hoverProvider';
+import { executeReviewRamlCommand } from './raml/ramlCommand';
 import { executeReviewChangesCommand } from './reviewChanges';
 import { calculateComplexityMetrics, compareEnvConfigs, runSecretScanner } from './tooling';
 import {
@@ -87,6 +88,8 @@ function summarizeIssues(collection: vscode.DiagnosticCollection): IssueSummary 
 export function activate(context: vscode.ExtensionContext): void {
   const diagnosticCollection =
     vscode.languages.createDiagnosticCollection('muleguard');
+  const ramlDiagnosticCollection =
+    vscode.languages.createDiagnosticCollection('muleguard-raml');
 
   const statusBarItem = vscode.window.createStatusBarItem(
     vscode.StatusBarAlignment.Left,
@@ -494,14 +497,14 @@ export function activate(context: vscode.ExtensionContext): void {
   const reviewChangesDisposable = vscode.commands.registerCommand(
     'muleguard.reviewChanges',
     async () => {
-      await executeReviewChangesCommand('working-tree');
+      await executeReviewChangesCommand();
     }
   );
 
   const showChangeImpactDisposable = vscode.commands.registerCommand(
     'muleguard.showChangeImpact',
     async () => {
-      await executeReviewChangesCommand('working-tree');
+      await executeReviewChangesCommand();
     }
   );
 
@@ -722,6 +725,13 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   );
 
+  const reviewRamlDisposable = vscode.commands.registerCommand(
+    'muleguard.reviewRaml',
+    async (uri?: vscode.Uri) => {
+      await executeReviewRamlCommand(ramlDiagnosticCollection, uri);
+    }
+  );
+
   const timerCleanupDisposable = new vscode.Disposable(() => {
     clearAllTimers();
   });
@@ -746,6 +756,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     diagnosticCollection,
+    ramlDiagnosticCollection,
     statusBarItem,
     onOpenDisposable,
     onSaveDisposable,
@@ -786,6 +797,7 @@ export function activate(context: vscode.ExtensionContext): void {
     aiProposeFixDisposable,
     aiSuggestTestsDisposable,
     aiSummarizeReviewDisposable,
+    reviewRamlDisposable,
     timerCleanupDisposable
   );
 }

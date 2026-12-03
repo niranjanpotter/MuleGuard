@@ -45,7 +45,7 @@ public class WorkspaceIndex {
     public final List<String> munitRawContents = new ArrayList<String>();
     public final Map<String, Set<String>> callers = new HashMap<String, Set<String>>();
 
-    private static final Pattern APIKIT_ROUTE_PATTERN = Pattern.compile("^(get|post|put|patch|delete|head|options):\\\\", Pattern.CASE_INSENSITIVE);
+    private static final Pattern APIKIT_ROUTE_PATTERN = Pattern.compile("^(get|post|put|patch|delete|head|options):\\\\([^:]+)(?::([^:\\s]+))?:([^:\\s]+)$", Pattern.CASE_INSENSITIVE);
     private static final Pattern FLOW_OPEN_PATTERN = Pattern.compile("<(flow|sub-flow)(?=[\\s>])", Pattern.CASE_INSENSITIVE);
     private static final Pattern NAME_ATTR_PATTERN = Pattern.compile("(?<![\\w:-])name\\s*=\\s*[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE);
     private static final Pattern FLOW_REF_PATTERN = Pattern.compile("<flow-ref\\s+[^>]*?(?<![\\w:-])name\\s*=\\s*[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE);

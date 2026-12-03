@@ -72,7 +72,32 @@ export interface WorkspaceIndex {
   builtAt: number;
 }
 
-const APIKIT_ROUTE_REGEX = /^(get|post|put|patch|delete|head|options):\\[^:]+:([^:\s]+)/i;
+const APIKIT_ROUTE_REGEX = /^(get|post|put|patch|delete|head|options):\\([^:]+)(?::([^:\s]+))?:([^:\s]+)$/i;
+
+export interface ParsedApikitRoute {
+  method: string;
+  resourcePath: string;
+  mediaType?: string;
+  configRef: string;
+}
+
+/**
+ * Parses Mule APIkit route flow names cleanly, supporting both standard routes
+ * (`get:\orders:orders-config`) and media-type routes
+ * (`post:\orders:application\json:orders-config`).
+ */
+export function parseApikitRouteName(flowName: string): ParsedApikitRoute | undefined {
+  const m = APIKIT_ROUTE_REGEX.exec(flowName.trim());
+  if (!m) {
+    return undefined;
+  }
+  return {
+    method: m[1].toUpperCase(),
+    resourcePath: m[2].replace(/\\/g, '/'),
+    mediaType: m[3] ? m[3].replace(/\\/g, '/') : undefined,
+    configRef: m[4].trim(),
+  };
+}
 const EVENT_SOURCE_REGEX =
   /<(?:http:listener|scheduler|jms:listener|vm:listener|file:listener|sftp:listener|ftp:listener|salesforce:subscribe-topic-listener|amqp:listener|kafka:message-listener)(?=[\s/>])/i;
 const INDEX_EXCLUDE_GLOB =
@@ -334,7 +359,7 @@ export function indexXmlTextIntoApp(
       /<error-handler(?=[\s>])(?![^>]*\/>)/i.test(outsideTry) ||
       /<on-error-(?:propagate|continue)(?=[\s/>])/i.test(outsideTry);
 
-    const apikitRouteMatch = APIKIT_ROUTE_REGEX.exec(name);
+    const apikitRoute = parseApikitRouteName(name);
     const apikitRouterMatch = /<apikit:router\b[^>]*?(?<![\w:-])config-ref\s*=\s*["']([^"']+)["']/i.exec(outsideTry);
 
     const flowRefs = extractFlowRefs(body);
@@ -352,8 +377,8 @@ export function indexXmlTextIntoApp(
       errorHandlerRef: ehRefMatch?.[1]?.trim(),
       flowRefs,
       hasLogger: /<(?:[\w-]+:)?logger(?=[\s/>])/i.test(outsideTry),
-      isApikitRoute: Boolean(apikitRouteMatch),
-      apikitConfigRef: apikitRouteMatch?.[2],
+      isApikitRoute: Boolean(apikitRoute),
+      apikitConfigRef: apikitRoute?.configRef,
       isApikitMain: /<apikit:router(?=[\s/>])/i.test(outsideTry) || /-main$/i.test(name),
       apikitRouterConfigRef: apikitRouterMatch?.[1]?.trim(),
       listenerPaths: extractListenerPaths(outsideTry),

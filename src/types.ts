@@ -138,18 +138,49 @@ export function redactSecretText(input: string): string {
     /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_.-]*)?\b/g,
     'eyJ***[REDACTED_JWT]'
   );
-  // XML / YAML / key=value credential attributes (preserve property placeholders ${...} and #[...])
+  // Quoted or unquoted credential keys with quoted values (XML, JSON, DataWeave, YAML)
+  // Handles escaped quotes inside values and preserves Mule placeholders (${...}, #[...]) and encrypted YAML (![...]).
+  const secretKeyPattern =
+    '(?:password|passwd|pwd|clientSecret|client_secret|client-secret|clientId|client_id|client-id|apiKey|api_key|api-key|accessToken|access_token|access-token|refreshToken|refresh_token|bearer|authorization|secret|privateKey|private_key)';
+
   out = out.replace(
-    /\b(password|clientSecret|client_secret|client-secret|clientId|client_id|client-id|apiKey|api_key|accessToken|access_token|bearer|authorization|secret)\s*([=:])\s*(["'])(?!\$\{|\#\[)([^"']+)\3/gi,
-    (_full, key, sep, quote, val) => {
-      const masked = String(val).length > 3 ? `${String(val).slice(0, 2)}***[REDACTED]` : '***[REDACTED]';
-      return `${key}${sep}${quote}${masked}${quote}`;
+    new RegExp(
+      `(["']?)(${secretKeyPattern})\\1(\\s*[=:]\\s*)(["'])((?:\\\\.|(?!\\4)[^\\r\\n])*)\\4`,
+      'gi'
+    ),
+    (full, keyQuote, key, sep, valQuote, val) => {
+      const trimmedVal = String(val).trim();
+      if (
+        !trimmedVal ||
+        trimmedVal.startsWith('${') ||
+        trimmedVal.startsWith('#[') ||
+        trimmedVal.startsWith('![') ||
+        trimmedVal.includes('[REDACTED')
+      ) {
+        return full;
+      }
+      return `${keyQuote}${key}${keyQuote}${sep}${valQuote}[REDACTED]${valQuote}`;
     }
   );
+
+  // Unquoted credential values in YAML (`password: secret`) and .properties (`password=secret`)
+  out = out.replace(
+    new RegExp(
+      `(["']?)(${secretKeyPattern})\\1(\\s*[=:]\\s*)(?!["']|\\$\\{|#\\[|!\\[|\\[REDACTED)([^\\s,}\\]"';#]+)`,
+      'gi'
+    ),
+    (full, keyQuote, key, sep, val) => {
+      if (!val || val === 'null' || val === 'true' || val === 'false') {
+        return full;
+      }
+      return `${keyQuote}${key}${keyQuote}${sep}[REDACTED]`;
+    }
+  );
+
   // Bearer <token> literals outside placeholders
   out = out.replace(
-    /\bBearer\s+(?!\$\{)(?!#\[)[A-Za-z0-9._~+/=-]{6,}/gi,
-    'Bearer ***[REDACTED]'
+    /\bBearer\s+(?!\$\{)(?!#\[)(?!\[REDACTED)[A-Za-z0-9._~+/=-]{6,}/gi,
+    'Bearer [REDACTED]'
   );
   return out;
 }

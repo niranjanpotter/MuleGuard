@@ -5,6 +5,12 @@ import { ChecklistRow, QUALITY_CHECKLIST_45, Severity } from './checklist';
 import { extractFlows, maskXmlComments, MuleFlow } from './diagnostics';
 import { ProjectLayoutSummary, scanProjectLayout } from './flowExplorer';
 import { ChecklistVerdict, computeMuleGuardScore, escapeHtml } from './types';
+import {
+  AppIndex,
+  buildIndexForRoots,
+  getAppIndexForUri,
+  resolveAppErrorHandlerRef,
+} from './workspaceIndex';
 
 export interface AuditFinding {
   rowId: number;
@@ -205,6 +211,41 @@ export async function runCodeReview(muleRoot: string): Promise<CodeReviewResult>
   const hasHttpRequestConfig = xmlFiles.some((f) => /<http:request-config(?=[\s>])/i.test(f.masked));
 
   const hasAnyMuleArtifacts = hasPom || hasArtifact || filesScanned > 0;
+
+  // V120-08: Build application-scoped index so checklist error-handler rows share dependency provenance with diagnostics.
+  let appIndex: AppIndex | undefined;
+  if (hasAnyMuleArtifacts) {
+    try {
+      const wsIdx = await buildIndexForRoots([muleRoot]);
+      appIndex = getAppIndexForUri(wsIdx, muleRoot);
+    } catch {
+      appIndex = undefined;
+    }
+  }
+
+  // Collect resolved error-handler references across flows
+  const resolvedDependencyHandlers: Array<{ ref: string; artifact: string; resource?: string }> = [];
+  const declaredExternalHandlers: string[] = [];
+  const unknownDependencyHandlers: string[] = [];
+  if (appIndex) {
+    for (const flowList of appIndex.flows.values()) {
+      for (const fl of flowList) {
+        if (!fl.errorHandlerRef) continue;
+        const prov = resolveAppErrorHandlerRef(appIndex, fl.errorHandlerRef);
+        if (prov.state === 'dependency') {
+          resolvedDependencyHandlers.push({
+            ref: fl.errorHandlerRef,
+            artifact: `${prov.artifact ?? 'dependency'}:${prov.version ?? ''}`,
+            resource: prov.resource,
+          });
+        } else if (prov.state === 'declared-external') {
+          declaredExternalHandlers.push(fl.errorHandlerRef);
+        } else if (prov.state === 'unknown') {
+          unknownDependencyHandlers.push(fl.errorHandlerRef);
+        }
+      }
+    }
+  }
 
   for (const row of QUALITY_CHECKLIST_45 as ChecklistRow[]) {
     if (row.type === 'MANUAL') {
@@ -444,24 +485,61 @@ export async function runCodeReview(muleRoot: string): Promise<CodeReviewResult>
 
       case 24: {
         const globalEhFile = xmlFiles.find((f) => /<error-handler\s+[^>]*?(?<![\w:-])name\s*=\s*["'][^"']+["']/i.test(f.masked));
-        setEval(
-          Boolean(globalEhFile),
-          globalEhFile ? `Named global error-handler defined in ${globalEhFile.relPath}` : 'No local named global <error-handler name="..."> defined',
-          'Define a shared named <error-handler> in global.xml or ensure referenced dependency provides one.',
-          globalEhFile?.relPath,
-          globalEhFile ? findLineNumber(globalEhFile.content, /<error-handler\b/i) : undefined
-        );
+        if (globalEhFile) {
+          setEval(
+            true,
+            `Named global error-handler defined locally in ${globalEhFile.relPath}`,
+            '',
+            globalEhFile.relPath,
+            findLineNumber(globalEhFile.content, /<error-handler\b/i)
+          );
+        } else if (resolvedDependencyHandlers.length > 0) {
+          const dep = resolvedDependencyHandlers[0];
+          setEval(
+            true,
+            `Named global error-handler '${dep.ref}' resolved from imported dependency ${dep.artifact}${dep.resource ? ` (${dep.resource})` : ''}`
+          );
+        } else if (declaredExternalHandlers.length > 0) {
+          evalResult.verdict = 'NOT_EVALUATED';
+          evalResult.evidence = `Error-handler '${declaredExternalHandlers[0]}' is declared via externalSymbols (implementation not locally inspected).`;
+        } else if (unknownDependencyHandlers.length > 0) {
+          evalResult.verdict = 'NOT_EVALUATED';
+          evalResult.evidence = `Error-handler '${unknownDependencyHandlers[0]}' could not be inspected because its dependency artifact is unavailable locally.`;
+        } else {
+          setEval(
+            false,
+            'No local or imported named global <error-handler name="..."> resolved',
+            'Define a shared named <error-handler> in global.xml or import a shared error-handler dependency.'
+          );
+        }
         break;
       }
 
       case 25: {
         const ehRouteFile = xmlFiles.find((f) => /<on-error-(?:propagate|continue)(?=[\s/>])/i.test(f.masked));
-        setEval(
-          Boolean(ehRouteFile),
-          ehRouteFile ? `Found explicit on-error-propagate/continue routing in ${ehRouteFile.relPath}` : 'No on-error-propagate or on-error-continue scopes found in Mule XML',
-          'Configure explicit on-error-propagate or on-error-continue blocks.',
-          ehRouteFile?.relPath
-        );
+        if (ehRouteFile) {
+          setEval(
+            true,
+            `Found explicit on-error-propagate/continue routing in ${ehRouteFile.relPath}`,
+            '',
+            ehRouteFile.relPath
+          );
+        } else if (resolvedDependencyHandlers.length > 0) {
+          const dep = resolvedDependencyHandlers[0];
+          setEval(
+            true,
+            `Error routing delegated to verified imported handler '${dep.ref}' (${dep.artifact}${dep.resource ? ` -> ${dep.resource}` : ''})`
+          );
+        } else if (declaredExternalHandlers.length > 0 || unknownDependencyHandlers.length > 0) {
+          evalResult.verdict = 'NOT_EVALUATED';
+          evalResult.evidence = `Error routing delegated to external/uninspected handler '${declaredExternalHandlers[0] ?? unknownDependencyHandlers[0]}'; internal propagation behavior could not be inspected.`;
+        } else {
+          setEval(
+            false,
+            'No on-error-propagate or on-error-continue scopes found in local or imported Mule XML',
+            'Configure explicit on-error-propagate or on-error-continue blocks.'
+          );
+        }
         break;
       }
 

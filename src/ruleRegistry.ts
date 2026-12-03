@@ -1,6 +1,6 @@
 export interface RuleDefinition {
   id: string;
-  category: 'Core' | 'Best Practice' | 'Security';
+  category: 'Core' | 'Best Practice' | 'Security' | 'RAML Contract';
   defaultSeverity: 'Error' | 'Warning' | 'Information';
   title: string;
   description: string;
@@ -232,6 +232,96 @@ export const RULE_REGISTRY: RuleDefinition[] = [
     description: '`<logger level="TRACE">` potentially leaking sensitive payloads.',
     configOrFix: 'Use `INFO` or configure trace logging safely via `log4j2.xml`.',
   },
+  {
+    id: 'RAML-001',
+    category: 'RAML Contract',
+    defaultSeverity: 'Error',
+    title: 'RAML 1.0 syntax, header, or structural violation',
+    description:
+      'Invalid `#%RAML 1.0` header/fragment declaration, YAML 1.2 parse error, duplicate keys, missing required API metadata (`title`), or unsupported RAML version.',
+    configOrFix: 'Fix the RAML 1.0 header, duplicate keys, or YAML structure at the reported line.',
+  },
+  {
+    id: 'RAML-002',
+    category: 'RAML Contract',
+    defaultSeverity: 'Error',
+    title: 'Unresolved, cyclic, or unsafe RAML `!include` / `uses` reference',
+    description:
+      'Missing `!include` or `uses:` library target, cyclic include, case-mismatch filename, path traversal/symlink escape outside allowed roots, or unresolved remote `https://` dependency (`UNKNOWN`).',
+    configOrFix: 'Ensure included files and `exchange_modules/` packages exist locally inside the project with exact casing.',
+  },
+  {
+    id: 'RAML-003',
+    category: 'RAML Contract',
+    defaultSeverity: 'Error',
+    title: 'Undefined RAML DataType, trait, resourceType, or securityScheme reference',
+    description:
+      'Reference to an undeclared DataType, trait (`is:`), resourceType (`type:`), or `securedBy` securityScheme in the root API or imported libraries.',
+    configOrFix: 'Declare the referenced type, trait, resourceType, or securityScheme locally or import it via `uses:`.',
+  },
+  {
+    id: 'RAML-004',
+    category: 'RAML Contract',
+    defaultSeverity: 'Warning',
+    title: 'RAML example does not match declared DataType',
+    description:
+      'Inline or `!include` example fails type, required-property, enum, union, or array validation against its declared RAML 1.0 DataType. Sensitive values in examples are redacted.',
+    configOrFix: 'Update the example payload or DataType schema so they match without leaking real credentials.',
+  },
+  {
+    id: 'RAML-005',
+    category: 'RAML Contract',
+    defaultSeverity: 'Warning',
+    title: 'RAML contract governance issue (URI parameter, response, or schema hygiene)',
+    description:
+      'Undeclared URI template parameter, missing 2xx/4xx response contract on a method, or missing body type/example.',
+    configOrFix: 'Declare all `{uriParams}`, define explicit 2xx and error responses, and specify response body types.',
+  },
+  {
+    id: 'RAML-006',
+    category: 'RAML Contract',
+    defaultSeverity: 'Warning',
+    title: 'Unauthenticated or explicitly anonymous (`securedBy: [null]`) RAML endpoint',
+    description:
+      'Endpoint has no effective `securedBy` scheme or overrides root security with `securedBy: [null]` (anonymous access).',
+    configOrFix: 'Apply a declared `securityScheme` at root or method level, or explicitly document intentional public endpoints.',
+  },
+  {
+    id: 'RAML-007',
+    category: 'RAML Contract',
+    defaultSeverity: 'Information',
+    title: 'RAML securityScheme or transport hygiene',
+    description:
+      'Insecure `http://` `baseUri`, missing `securitySchemes` definition, or inline credential literal inside a RAML example.',
+    configOrFix: 'Use `https://` in `baseUri`, define `securitySchemes`, and replace real-looking credentials in examples with synthetic placeholders.',
+  },
+  {
+    id: 'RAML-008',
+    category: 'RAML Contract',
+    defaultSeverity: 'Error',
+    title: 'Request-breaking RAML contract change',
+    description:
+      'Removed resource/method, newly required request property/query parameter/header, narrowed request enum/type, or tightened security compared to the baseline RAML contract.',
+    configOrFix: 'Preserve backward compatibility for existing API consumers or introduce a new API version.',
+  },
+  {
+    id: 'RAML-009',
+    category: 'RAML Contract',
+    defaultSeverity: 'Error',
+    title: 'Response-breaking RAML contract change',
+    description:
+      'Removed 2xx response status/media type, removed response property, widened nullable/type incompatibly, or removed response enum value compared to the baseline RAML contract.',
+    configOrFix: 'Keep response fields additive and backward-compatible, or version the contract.',
+  },
+  {
+    id: 'RAML-010',
+    category: 'RAML Contract',
+    defaultSeverity: 'Warning',
+    title: 'RAML-to-APIkit flow route mismatch',
+    description:
+      'RAML resource/method/media-type operation has no matching APIkit route flow (`method:\\path:config` or `method:\\path:media\\type:config`) in the Mule application, or an orphan APIkit flow has no RAML operation.',
+    configOrFix: 'Generate or align the APIkit route flow name with the RAML contract and router configuration.',
+  },
 ];
 
 export function renderRulesMarkdownFromRegistry(): string {
@@ -261,6 +351,10 @@ ${renderTable('Best Practice')}
 ## Security Rules (\`S-01\` – \`S-07\`)
 
 ${renderTable('Security')}
+
+## RAML 1.0 Contract Rules (\`RAML-001\` – \`RAML-010\`)
+
+${renderTable('RAML Contract')}
 
 ## Configuration via \`.muleguard.json\`
 

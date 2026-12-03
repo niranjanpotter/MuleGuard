@@ -735,131 +735,314 @@ export async function generateFlowDiagramModel(opts: {
       edges.push({ from: entryId, to: ehId, edgeType: 'error-propagation', label: 'on error' });
     }
 
-    // Parse body processors sequentially while flagging scopes honestly (choice, scatter-gather, foreach, try, ee:transform, http:request, flow-ref)
-    let prevNodeId = entryId;
-    const tagRegex = /<(choice|when|otherwise|scatter-gather|foreach|try|ee:transform|http:request|db:[a-z-]+|flow-ref|logger)(?=[\s/>])/gi;
-    let m: RegExpExecArray | null;
-    while ((m = tagRegex.exec(body)) !== null && nodes.length < MAX_NODES) {
-      const tag = m[1].toLowerCase();
-      const tagEnd = findTagEnd(body, m.index);
-      const tagText = tagEnd !== -1 ? body.slice(m.index, tagEnd + 1) : m[0];
-      const docName = /\bdoc:name\s*=\s*["']([^"']+)["']/i.exec(tagText)?.[1];
+    // V120-07: Scoped recursive XML control-flow parser so mutually exclusive <choice> branches
+    // and parallel <scatter-gather> routes never fabricate serial edges between branches.
+    interface TopXmlElem {
+      tag: string;
+      openTag: string;
+      innerBody: string;
+      isSelfClosing: boolean;
+    }
 
-      if (tag === 'when' || tag === 'otherwise') {
-        executionSteps.push(`Conditional branch <${tag}> evaluated inside choice router of '${fi.name}'`);
-        continue;
-      }
-
-      if (tag === 'flow-ref') {
-        const refTarget = /(?<![\w:-])name\s*=\s*["']([^"']+)["']/i.exec(tagText)?.[1]?.trim();
-        if (refTarget) {
-          executionSteps.push(`Calls flow-ref '${refTarget}' from '${fi.name}'`);
-          if (refTarget.startsWith('#[')) {
-            const dynId = stableNodeId('DYN', 'dynamic_ref', nodeCounter++);
-            nodes.push({
-              id: dynId,
-              label: `Dynamic flow-ref: ${redactForSharing(refTarget, privacyMode)}`,
-              nodeType: 'unknown',
-              group: 'Unresolved / Dynamic Targets',
-            });
-            edges.push({ from: prevNodeId, to: dynId, edgeType: 'control-flow', label: 'dynamic' });
-            unresolvedNotes.push(`Dynamic flow-ref target '${refTarget}' inside '${fi.name}'`);
-          } else {
-            walkFlow(refTarget, depth + 1, prevNodeId, 'flow-ref');
-          }
+    const extractTopLevelElements = (xmlText: string): TopXmlElem[] => {
+      const elems: TopXmlElem[] = [];
+      let pos = 0;
+      while (pos < xmlText.length) {
+        const lt = xmlText.indexOf('<', pos);
+        if (lt === -1) break;
+        if (xmlText.startsWith('<!--', lt)) {
+          const endC = xmlText.indexOf('-->', lt + 4);
+          pos = endC === -1 ? xmlText.length : endC + 3;
+          continue;
         }
-        continue;
+        if (xmlText.startsWith('<![CDATA[', lt)) {
+          const endCd = xmlText.indexOf(']]>', lt + 9);
+          pos = endCd === -1 ? xmlText.length : endCd + 3;
+          continue;
+        }
+        if (xmlText[lt + 1] === '/' || xmlText[lt + 1] === '?' || xmlText[lt + 1] === '!') {
+          const gt = findTagEnd(xmlText, lt);
+          pos = gt === -1 ? xmlText.length : gt + 1;
+          continue;
+        }
+
+        const tagMatch = /^<([a-zA-Z_][\w:.-]*)/.exec(xmlText.slice(lt));
+        if (!tagMatch) {
+          pos = lt + 1;
+          continue;
+        }
+        const rawTag = tagMatch[1];
+        const tag = rawTag.toLowerCase();
+        const openEnd = findTagEnd(xmlText, lt);
+        if (openEnd === -1) break;
+        const openTag = xmlText.slice(lt, openEnd + 1);
+        const isSelfClosing = openTag.endsWith('/>');
+        if (isSelfClosing) {
+          elems.push({ tag, openTag, innerBody: '', isSelfClosing: true });
+          pos = openEnd + 1;
+          continue;
+        }
+
+        // Find matching closing tag accounting for nested same-name tags
+        let scan = openEnd + 1;
+        let depthCount = 1;
+        let closeStart = -1;
+        let closeEnd = -1;
+        const sameTagRx = new RegExp(
+          `<(\\/?)${rawTag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=[\\s/>])`,
+          'gi'
+        );
+        sameTagRx.lastIndex = scan;
+        let sm: RegExpExecArray | null;
+        while ((sm = sameTagRx.exec(xmlText)) !== null) {
+          const idx = sm.index;
+          const isClose = sm[1] === '/';
+          const endGt = findTagEnd(xmlText, idx);
+          if (endGt === -1) break;
+          const full = xmlText.slice(idx, endGt + 1);
+          if (isClose) {
+            depthCount--;
+            if (depthCount === 0) {
+              closeStart = idx;
+              closeEnd = endGt + 1;
+              break;
+            }
+          } else if (!full.endsWith('/>')) {
+            depthCount++;
+          }
+          sameTagRx.lastIndex = endGt + 1;
+        }
+
+        if (closeStart === -1) {
+          elems.push({ tag, openTag, innerBody: '', isSelfClosing: true });
+          pos = openEnd + 1;
+        } else {
+          elems.push({
+            tag,
+            openTag,
+            innerBody: xmlText.slice(openEnd + 1, closeStart),
+            isSelfClosing: false,
+          });
+          pos = closeEnd;
+        }
       }
+      return elems;
+    };
 
-      if (tag === 'ee:transform') {
-        const nodeId = stableNodeId('DW', docName ?? 'transform', nodeCounter++);
-        nodes.push({
-          id: nodeId,
-          label: `Transform: ${docName ?? 'ee:transform'}`,
-          nodeType: 'transform',
-          group: `${appName} (${apiLayerLabel})`,
-          file: relFile,
-          line: fi.line,
-        });
-        edges.push({ from: prevNodeId, to: nodeId, edgeType: 'control-flow' });
-        prevNodeId = nodeId;
-        executionSteps.push(`Executes DataWeave transform '${docName ?? 'ee:transform'}' in '${fi.name}'`);
+    const connectFromExits = (
+      fromIds: string[],
+      toId: string,
+      edgeType: EdgeType,
+      label?: string
+    ): void => {
+      for (const fId of fromIds) {
+        edges.push({ from: fId, to: toId, edgeType, label });
+      }
+    };
 
-        // Inspect block for inline CDATA or external resource="dwl/..."
-        const closeTransform = body.indexOf('</ee:transform>', m.index);
-        const transformBlock = closeTransform !== -1 ? body.slice(m.index, closeTransform + 15) : tagText;
-        const resAttr = /\bresource\s*=\s*["']([^"']+)["']/i.exec(transformBlock)?.[1];
-        if (resAttr) {
-          if (resAttr.includes('#[') || /aws-s3::/i.test(resAttr)) {
-            unresolvedNotes.push(`Dynamic/remote DWL resource '${resAttr}' requires runtime resolution`);
-          } else {
-            const candidateDwl = path.join(appIndex.appRoot, 'src', 'main', 'resources', resAttr);
-            if (fs.existsSync(candidateDwl)) {
-              const dwContent = fs.readFileSync(candidateDwl, 'utf8');
-              dwlMappings.push(...extractDwlMappings(dwContent, resAttr, privacyMode));
+    const walkXmlBlock = (
+      xmlSlice: string,
+      incomingIds: string[],
+      firstEdgeType?: EdgeType,
+      firstEdgeLabel?: string
+    ): string[] => {
+      let currentExits = [...incomingIds];
+      let pendingEdgeType = firstEdgeType;
+      let pendingEdgeLabel = firstEdgeLabel;
+      const children = extractTopLevelElements(xmlSlice);
+
+      for (const elem of children) {
+        if (nodes.length >= MAX_NODES) break;
+        const { tag, openTag, innerBody } = elem;
+        if (tag === 'error-handler' || tag === 'on-error-propagate' || tag === 'on-error-continue') {
+          continue;
+        }
+        const docName = /\bdoc:name\s*=\s*["']([^"']+)["']/i.exec(openTag)?.[1];
+
+        if (tag === 'choice') {
+          const choiceId = stableNodeId('SCP', 'choice', nodeCounter++);
+          nodes.push({
+            id: choiceId,
+            label: `choice${docName ? `: ${docName}` : ''}`,
+            nodeType: 'scope',
+            group: `${appName} (${apiLayerLabel})`,
+            file: relFile,
+            line: fi.line,
+          });
+          connectFromExits(currentExits, choiceId, pendingEdgeType ?? 'conditional', pendingEdgeLabel ?? 'branching');
+          pendingEdgeType = undefined;
+          pendingEdgeLabel = undefined;
+          executionSteps.push(`Evaluates mutually exclusive conditional routes inside <choice> in '${fi.name}'`);
+
+          const branchElems = extractTopLevelElements(innerBody).filter(
+            (b) => b.tag === 'when' || b.tag === 'otherwise'
+          );
+          const branchExitIds: string[] = [];
+          for (const br of branchElems) {
+            const expr = /\bexpression\s*=\s*["']([^"']+)["']/i.exec(br.openTag)?.[1];
+            const brLabel = br.tag === 'when' ? (expr ? `when ${expr.slice(0, 18)}` : 'when') : 'otherwise';
+            executionSteps.push(`Branch <${br.tag}> inside <choice> of '${fi.name}'`);
+            const exits = walkXmlBlock(br.innerBody, [choiceId], 'conditional', brLabel);
+            branchExitIds.push(...exits);
+          }
+          currentExits = branchExitIds.length > 0 ? branchExitIds : [choiceId];
+          continue;
+        }
+
+        if (tag === 'scatter-gather') {
+          const sgId = stableNodeId('SCP', 'scatter_gather', nodeCounter++);
+          nodes.push({
+            id: sgId,
+            label: `scatter-gather${docName ? `: ${docName}` : ''}`,
+            nodeType: 'scope',
+            group: `${appName} (${apiLayerLabel})`,
+            file: relFile,
+            line: fi.line,
+          });
+          connectFromExits(currentExits, sgId, pendingEdgeType ?? 'parallel', pendingEdgeLabel ?? 'parallel routes');
+          pendingEdgeType = undefined;
+          pendingEdgeLabel = undefined;
+          executionSteps.push(`Executes parallel routes inside <scatter-gather> in '${fi.name}' (concurrent, not strictly sequential)`);
+
+          const routes = extractTopLevelElements(innerBody).filter((r) => r.tag === 'route');
+          const routeExits: string[] = [];
+          routes.forEach((rt, rIdx) => {
+            const exits = walkXmlBlock(rt.innerBody, [sgId], 'parallel', `route ${rIdx + 1}`);
+            routeExits.push(...exits);
+          });
+          currentExits = routeExits.length > 0 ? routeExits : [sgId];
+          continue;
+        }
+
+        if (tag === 'foreach' || tag === 'parallel-foreach' || tag === 'try' || tag === 'async' || tag === 'until-successful') {
+          const scopeId = stableNodeId('SCP', tag, nodeCounter++);
+          nodes.push({
+            id: scopeId,
+            label: `${tag}${docName ? `: ${docName}` : ''}`,
+            nodeType: 'scope',
+            group: `${appName} (${apiLayerLabel})`,
+            file: relFile,
+            line: fi.line,
+          });
+          connectFromExits(currentExits, scopeId, pendingEdgeType ?? 'control-flow', pendingEdgeLabel ?? 'scope');
+          pendingEdgeType = undefined;
+          pendingEdgeLabel = undefined;
+          executionSteps.push(`Enters <${tag}> scope in '${fi.name}'`);
+
+          if (tag === 'try' && /<error-handler\b/i.test(innerBody)) {
+            const tryEhId = stableNodeId('EH', `try_${fi.name}`, nodeCounter++);
+            nodes.push({
+              id: tryEhId,
+              label: 'try error-handler (scoped)',
+              nodeType: 'error-handler',
+              group: `${appName} (${apiLayerLabel})`,
+              file: relFile,
+              line: fi.line,
+            });
+            edges.push({ from: scopeId, to: tryEhId, edgeType: 'error-propagation', label: 'try error' });
+          }
+
+          const innerExits = walkXmlBlock(innerBody, [scopeId]);
+          currentExits = innerExits.length > 0 ? innerExits : [scopeId];
+          continue;
+        }
+
+        if (tag === 'flow-ref') {
+          const refTarget = /(?<![\w:-])name\s*=\s*["']([^"']+)["']/i.exec(openTag)?.[1]?.trim();
+          if (refTarget) {
+            executionSteps.push(`Calls flow-ref '${refTarget}' from '${fi.name}'`);
+            if (refTarget.startsWith('#[')) {
+              const dynId = stableNodeId('DYN', 'dynamic_ref', nodeCounter++);
+              nodes.push({
+                id: dynId,
+                label: `Dynamic flow-ref: ${redactForSharing(refTarget, privacyMode)}`,
+                nodeType: 'unknown',
+                group: 'Unresolved / Dynamic Targets',
+              });
+              connectFromExits(currentExits, dynId, pendingEdgeType ?? 'control-flow', pendingEdgeLabel ?? 'dynamic');
+              pendingEdgeType = undefined;
+              pendingEdgeLabel = undefined;
+              unresolvedNotes.push(`Dynamic flow-ref target '${refTarget}' inside '${fi.name}'`);
+              currentExits = [dynId];
+            } else {
+              for (const prev of currentExits) {
+                walkFlow(refTarget, depth + 1, prev, pendingEdgeLabel ?? 'flow-ref');
+              }
+              pendingEdgeType = undefined;
+              pendingEdgeLabel = undefined;
             }
           }
-        } else {
-          const cdataMatch = /<!\[CDATA\[([\s\S]*?)\]\]>/.exec(transformBlock);
-          if (cdataMatch?.[1]) {
-            dwlMappings.push(
-              ...extractDwlMappings(cdataMatch[1], `${relFile}#${docName ?? 'transform'}`, privacyMode)
-            );
+          continue;
+        }
+
+        if (tag === 'ee:transform') {
+          const nodeId = stableNodeId('DW', docName ?? 'transform', nodeCounter++);
+          nodes.push({
+            id: nodeId,
+            label: `Transform: ${docName ?? 'ee:transform'}`,
+            nodeType: 'transform',
+            group: `${appName} (${apiLayerLabel})`,
+            file: relFile,
+            line: fi.line,
+          });
+          connectFromExits(currentExits, nodeId, pendingEdgeType ?? 'control-flow', pendingEdgeLabel);
+          pendingEdgeType = undefined;
+          pendingEdgeLabel = undefined;
+          currentExits = [nodeId];
+          executionSteps.push(`Executes DataWeave transform '${docName ?? 'ee:transform'}' in '${fi.name}'`);
+
+          const resAttr = /\bresource\s*=\s*["']([^"']+)["']/i.exec(innerBody)?.[1];
+          if (resAttr) {
+            if (resAttr.includes('#[') || /aws-s3::/i.test(resAttr)) {
+              unresolvedNotes.push(`Dynamic/remote DWL resource '${resAttr}' requires runtime resolution`);
+            } else {
+              const candidateDwl = path.join(appIndex.appRoot, 'src', 'main', 'resources', resAttr);
+              if (fs.existsSync(candidateDwl)) {
+                const dwContent = fs.readFileSync(candidateDwl, 'utf8');
+                dwlMappings.push(...extractDwlMappings(dwContent, resAttr, privacyMode));
+              }
+            }
+          } else {
+            const cdataMatch = /<!\[CDATA\[([\s\S]*?)\]\]>/.exec(innerBody);
+            if (cdataMatch?.[1]) {
+              dwlMappings.push(
+                ...extractDwlMappings(cdataMatch[1], `${relFile}#${docName ?? 'transform'}`, privacyMode)
+              );
+            }
+          }
+          continue;
+        }
+
+        if (tag === 'http:request' || tag.startsWith('db:')) {
+          const cfgRef = /\bconfig-ref\s*=\s*["']([^"']+)["']/i.exec(openTag)?.[1] ?? '';
+          const targetPath = /\bpath\s*=\s*["']([^"']+)["']/i.exec(openTag)?.[1] ?? '';
+          const nodeId = stableNodeId('CONN', `${tag}_${cfgRef}`, nodeCounter++);
+          const label = redactForSharing(`${tag} (${docName ?? cfgRef}) ${targetPath}`.trim(), privacyMode);
+          nodes.push({
+            id: nodeId,
+            label,
+            nodeType: 'connector',
+            group: tag.startsWith('db:') ? 'Downstream Databases' : 'Downstream HTTP Systems',
+            file: relFile,
+            line: fi.line,
+          });
+          const eType = pendingEdgeType ?? (tag === 'http:request' ? 'http-dependency' : 'control-flow');
+          const eLbl = pendingEdgeLabel ?? (tag === 'http:request' ? redactForSharing(targetPath || 'HTTP', privacyMode) : 'query/op');
+          connectFromExits(currentExits, nodeId, eType, eLbl);
+          pendingEdgeType = undefined;
+          pendingEdgeLabel = undefined;
+          currentExits = [nodeId];
+          executionSteps.push(`Invokes ${tag} (${docName ?? cfgRef}) in '${fi.name}'`);
+          if (tag === 'http:request' && scope === 'end-to-end') {
+            unresolvedNotes.push(`External HTTP call '${label}' target service was not resolved across repositories.`);
           }
         }
-        continue;
       }
 
-      if (tag === 'http:request' || tag.startsWith('db:')) {
-        const cfgRef = /\bconfig-ref\s*=\s*["']([^"']+)["']/i.exec(tagText)?.[1] ?? '';
-        const targetPath = /\bpath\s*=\s*["']([^"']+)["']/i.exec(tagText)?.[1] ?? '';
-        const nodeId = stableNodeId('CONN', `${tag}_${cfgRef}`, nodeCounter++);
-        const label = redactForSharing(`${tag} (${docName ?? cfgRef}) ${targetPath}`.trim(), privacyMode);
-        nodes.push({
-          id: nodeId,
-          label,
-          nodeType: 'connector',
-          group: tag.startsWith('db:') ? 'Downstream Databases' : 'Downstream HTTP Systems',
-          file: relFile,
-          line: fi.line,
-        });
-        edges.push({
-          from: prevNodeId,
-          to: nodeId,
-          edgeType: tag === 'http:request' ? 'http-dependency' : 'control-flow',
-          label: tag === 'http:request' ? redactForSharing(targetPath || 'HTTP', privacyMode) : 'query/op',
-        });
-        prevNodeId = nodeId;
-        executionSteps.push(`Invokes ${tag} (${docName ?? cfgRef}) in '${fi.name}'`);
-        continue;
-      }
+      return currentExits;
+    };
 
-      if (tag === 'choice' || tag === 'scatter-gather' || tag === 'foreach' || tag === 'try') {
-        const nodeId = stableNodeId('SCP', tag, nodeCounter++);
-        nodes.push({
-          id: nodeId,
-          label: `${tag}${docName ? `: ${docName}` : ''}`,
-          nodeType: 'scope',
-          group: `${appName} (${apiLayerLabel})`,
-          file: relFile,
-          line: fi.line,
-        });
-        edges.push({
-          from: prevNodeId,
-          to: nodeId,
-          edgeType: tag === 'choice' ? 'conditional' : tag === 'scatter-gather' ? 'parallel' : 'control-flow',
-          label: tag === 'scatter-gather' ? 'parallel routes' : tag === 'choice' ? 'branching' : 'scope',
-        });
-        prevNodeId = nodeId;
-        executionSteps.push(
-          tag === 'scatter-gather'
-            ? `Executes parallel routes inside <scatter-gather> in '${fi.name}' (order not strictly sequential)`
-            : tag === 'choice'
-            ? `Evaluates conditional routes inside <choice> in '${fi.name}'`
-            : `Enters <${tag}> scope in '${fi.name}'`
-        );
-      }
-    }
+    walkXmlBlock(body, [entryId]);
   };
 
   walkFlow(targetFlowName, 0);
@@ -981,12 +1164,26 @@ export async function executeGenerateFlowDiagramCommand(arg?: { resourceUri?: vs
 
   const scopePick = await vscode.window.showQuickPick(
     [
-      { label: 'Application Scope', value: 'application' as DiagramScope },
-      { label: 'End-to-End Scope (include dependency & downstream edges)', value: 'end-to-end' as DiagramScope },
+      { label: 'Application Scope (local flows, imported dependencies & external connectors)', value: 'application' as DiagramScope },
+      { label: 'Application + Unresolved External Callouts', value: 'end-to-end' as DiagramScope },
     ],
-    { placeHolder: 'Select diagram scope' }
+    { placeHolder: 'Select diagram scope (cross-repo endpoints are explicitly labeled unresolved)' }
   );
   if (!scopePick) return;
+
+  // V120-13: Offer explicit environment label picker from discovered config files
+  const envCandidates = new Set<string>(['production', 'staging', 'dev']);
+  const cfgDir = path.join(root, 'src', 'main', 'resources', 'config');
+  if (fs.existsSync(cfgDir)) {
+    for (const f of fs.readdirSync(cfgDir)) {
+      const m = /^([a-zA-Z0-9_-]+)\.(?:ya?ml|properties)$/i.exec(f);
+      if (m) envCandidates.add(m[1]);
+    }
+  }
+  const envPick = await vscode.window.showQuickPick(Array.from(envCandidates), {
+    placeHolder: 'Select target environment label for this static snapshot',
+  });
+  if (!envPick) return;
 
   const privacyPick = await vscode.window.showQuickPick(
     [
@@ -1001,6 +1198,7 @@ export async function executeGenerateFlowDiagramCommand(arg?: { resourceUri?: vs
     appRoot: root,
     flowName,
     scope: scopePick.value,
+    environment: envPick,
     privacyMode: privacyPick.value,
   });
 

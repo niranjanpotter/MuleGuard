@@ -88,24 +88,30 @@ Generates:
 - Automatically redacts credentials/tokens before transmission, enforces explicit request preview confirmation, wraps repository code in anti-prompt-injection delimiters, deduplicates against deterministic rules, caches responses cleanly, and requires explicit diff confirmation before applying any proposed fix (`muleguard.ai.proposeFix`).
 
 ### 6. 🔌 Read-Only MCP Server (`out/mcpServer.js`)
-- Pure Node stdio JSON-RPC 2.0 read-only Model Context Protocol server restricted to allowed workspace roots with mandatory secret redaction:
+- Pure Node stdio JSON-RPC 2.0 read-only Model Context Protocol server restricted to canonicalized workspace roots (blocking symlinks and Windows junctions outside allowed roots) with mandatory secret redaction:
   - `list_projects`, `list_flows`, `resolve_symbol`, `analyze_file`, `get_finding_evidence`, `compare_environment_keys`, `get_change_impact`.
 
 ```bash
 node out/mcpServer.js /path/to/mule-workspace
 ```
 
+### 7. 📄 RAML 1.0 Contract Review (`muleguard.reviewRaml`)
+- Run **`MuleGuard: Review RAML Contract`** (`Ctrl+Alt+M, L` / `Cmd+Alt+M, L`) on standalone RAML-only folders or Mule API projects (`src/main/resources/api/`).
+- Uses a real YAML 1.2 AST parser (`yaml`) with `!include` tag resolution, `uses:` library namespaces, `exchange_modules/` support, bounded traversal, canonical symlink/junction boundary guards, and recursive DataType safety.
+- Evaluates **`RAML-001` through `RAML-010`**: syntax/header/duplicate keys, unresolved/unsafe includes (`UNKNOWN` for remote `https://`), undefined types/traits/securitySchemes, example-vs-DataType validation with secret redaction, governance & `securedBy: [null]` anonymous warnings, semantic request/response breaking diffing (`RAML-008`/`RAML-009`), and optional APIkit media-type route alignment (`RAML-010`).
+
 ---
 
-## ⌨️ Keyboard Shortcuts (v1.2.0)
+## ⌨️ Keyboard Shortcuts
 
-MuleGuard v1.2.0 standardizes on non-conflicting chord shortcuts (`Ctrl+Alt+M` on Windows/Linux, `Cmd+Alt+M` on macOS):
+MuleGuard standardizes on non-conflicting chord shortcuts (`Ctrl+Alt+M` on Windows/Linux, `Cmd+Alt+M` on macOS):
 
 | Windows / Linux | macOS | Command |
 | :--- | :--- | :--- |
 | `Ctrl+Alt+M, C` | `Cmd+Alt+M, C` | Review My Changes (Git Diff & Impact) |
 | `Ctrl+Alt+M, S` | `Cmd+Alt+M, S` | Scan Workspace |
 | `Ctrl+Alt+M, R` | `Cmd+Alt+M, R` | Run 7-Step Code Review Audit |
+| `Ctrl+Alt+M, L` | `Cmd+Alt+M, L` | Review RAML Contract (RAML 1.0) |
 | `Ctrl+Alt+M, I` | `Cmd+Alt+M, I` | Show Change Impact Graph |
 | `Ctrl+Alt+M, G` | `Cmd+Alt+M, G` | Generate Flow Diagram & Offline HTML Guide |
 | `Ctrl+Alt+M, V` | `Cmd+Alt+M, V` | Visualize Mule Flow (XML Editor) |

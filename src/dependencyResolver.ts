@@ -502,8 +502,9 @@ export function inspectAppDependencies(
         continue;
       }
 
+      // V120-14: Require explicit <import file="..."/> visibility; do not expose arbitrary unimported JAR XML.
       const matchesImport =
-        normalizedImports.length === 0 ||
+        normalizedImports.length > 0 &&
         normalizedImports.some(
           (imp) => entryNormalized === imp || entryNormalized.endsWith(`/${imp}`) || baseName === imp
         );

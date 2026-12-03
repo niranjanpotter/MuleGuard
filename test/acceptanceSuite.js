@@ -796,8 +796,20 @@ async function runAll() {
     };
     walk(fixture);
 
-    // Run real compiled Maven plugin Java RuleEngine via local JDK
+    // Compile fresh Maven plugin Java sources into an isolated temp directory (independent of pre-existing target/classes)
     const probeDir = makeTempDir('mg-mvn-probe-');
+    const probeClassesDir = path.join(probeDir, 'classes');
+    fs.mkdirSync(probeClassesDir, { recursive: true });
+    const javaSrcRoot = path.resolve(__dirname, '..', 'muleguard-maven-plugin', 'src', 'main', 'java', 'com', 'niranjanpotter', 'muleguard');
+    const pluginJavaFiles = [
+      path.join(javaSrcRoot, 'config', 'ConfigLoader.java'),
+      path.join(javaSrcRoot, 'model', 'Severity.java'),
+      path.join(javaSrcRoot, 'model', 'Finding.java'),
+      path.join(javaSrcRoot, 'rules', 'WorkspaceIndex.java'),
+      path.join(javaSrcRoot, 'rules', 'RuleEngine.java'),
+    ];
+    execFileSync('javac', ['-d', probeClassesDir, ...pluginJavaFiles], { stdio: 'pipe' });
+
     const probeJava = path.join(probeDir, 'ParityProbe.java');
     fs.writeFileSync(
       probeJava,
@@ -815,9 +827,8 @@ public class ParityProbe {
   }
 }`
     );
-    const mavenClasses = path.resolve(__dirname, '..', 'muleguard-maven-plugin', 'target', 'classes');
-    execFileSync('javac', ['-cp', mavenClasses, probeJava], { stdio: 'pipe' });
-    const javaOut = execFileSync('java', ['-cp', `${mavenClasses}${path.delimiter}${probeDir}`, 'ParityProbe', fixture], {
+    execFileSync('javac', ['-cp', probeClassesDir, '-d', probeDir, probeJava], { stdio: 'pipe' });
+    const javaOut = execFileSync('java', ['-cp', `${probeClassesDir}${path.delimiter}${probeDir}`, 'ParityProbe', fixture], {
       encoding: 'utf8',
     });
     const mvnRuleCounts = {};
@@ -1094,7 +1105,396 @@ public class ParityProbe {
     assert.strictEqual(envResp.result.isError, false);
   });
 
-  console.log(`\nALL ${results.length}/15 ACCEPTANCE SCENARIOS PASSED!`);
+  // Scenario 16: V120 regression suite (redaction, junction denial, unimported JAR isolation, APIkit media-type routes, choice/scatter-gather AST)
+  await check('Scenario 16: V120 regression checks (redaction, MCP junction, unimported JAR, APIkit media-type, choice/scatter-gather)', async () => {
+    const { redactSecretText } = require('../out/types');
+    const { parseApikitRouteName } = require('../out/workspaceIndex');
+    const { MuleGuardMcpHandler } = require('../out/mcpServer');
+
+    // 1. V120-01: JSON / YAML / properties redaction preserves placeholders
+    const redJson = redactSecretText('{"clientSecret": "SYNTH-JSON-99", "safe": "${secure::ok}"}');
+    assert.ok(!redJson.includes('SYNTH-JSON-99') && redJson.includes('${secure::ok}'));
+    const redYaml = redactSecretText('password: SYNTH-YAML-99\ntoken: "![ENC]"');
+    assert.ok(!redYaml.includes('SYNTH-YAML-99') && redYaml.includes('![ENC]'));
+    const redProp = redactSecretText('api_key=SYNTH-PROP-99\ndyn=#[vars.secret]');
+    assert.ok(!redProp.includes('SYNTH-PROP-99') && redProp.includes('#[vars.secret]'));
+
+    // 2. V120-02: MCP junction/symlink escape denied
+    const jParent = makeTempDir('mg-s16-junc-');
+    const allowedWs = path.join(jParent, 'allowed');
+    const outsideDir = path.join(jParent, 'outside');
+    fs.mkdirSync(allowedWs, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(path.join(outsideDir, 'secret.xml'), '<mule/>');
+    const linkPath = path.join(allowedWs, 'linked');
+    fs.symlinkSync(outsideDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+    const jHandler = new MuleGuardMcpHandler([allowedWs]);
+    const jResp = await jHandler.handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: { name: 'analyze_file', arguments: { filePath: path.join(linkPath, 'secret.xml') } },
+    });
+    assert.strictEqual(jResp.result.isError, true, 'Junction/symlink outside allowed root must be denied');
+
+    // 3. V120-07: <choice> and <scatter-gather> branches do NOT chain serially
+    const branchWs = makeTempDir('mg-s16-branch-');
+    fs.mkdirSync(path.join(branchWs, 'src', 'main', 'mule'), { recursive: true });
+    fs.writeFileSync(path.join(branchWs, 'pom.xml'), '<project><artifactId>branch-demo</artifactId></project>');
+    fs.writeFileSync(
+      path.join(branchWs, 'src', 'main', 'mule', 'branch.xml'),
+      `<mule>
+  <flow name="branch-flow">
+    <choice>
+      <when expression="#[vars.a]"><flow-ref name="left-branch"/></when>
+      <otherwise><flow-ref name="right-branch"/></otherwise>
+    </choice>
+    <scatter-gather>
+      <route><flow-ref name="sg-one"/></route>
+      <route><flow-ref name="sg-two"/></route>
+    </scatter-gather>
+    <logger level="INFO"/>
+  </flow>
+  <sub-flow name="left-branch"><logger level="INFO"/></sub-flow>
+  <sub-flow name="right-branch"><logger level="INFO"/></sub-flow>
+  <sub-flow name="sg-one"><logger level="INFO"/></sub-flow>
+  <sub-flow name="sg-two"><logger level="INFO"/></sub-flow>
+</mule>`
+    );
+    const branchModel = await generateFlowDiagramModel({
+      appRoot: branchWs,
+      flowName: 'branch-flow',
+      privacyMode: 'private',
+    });
+    const idOf = (labelPart) => branchModel.nodes.find((n) => n.label.includes(labelPart))?.id;
+    assert.ok(idOf('left-branch') && idOf('right-branch'), 'Choice branch nodes must exist');
+    assert.ok(!branchModel.edges.some((e) => e.from === idOf('left-branch') && e.to === idOf('right-branch')), 'choice branches must not chain serially');
+    assert.ok(idOf('sg-one') && idOf('sg-two'), 'Scatter-gather route nodes must exist');
+    assert.ok(!branchModel.edges.some((e) => e.from === idOf('sg-one') && e.to === idOf('sg-two')), 'scatter-gather routes must not chain serially');
+
+    // 4. V120-14: Unimported dependency JAR XML must NOT expose symbols
+    const wsUnimp = makeTempDir('mg-s16-unimp-');
+    const m2Unimp = makeTempDir('mg-s16-m2-');
+    const jarDir = path.join(m2Unimp, 'com', 'example', 'unimp-lib', '1.0.0');
+    fs.mkdirSync(jarDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(jarDir, 'unimp-lib-1.0.0-mule-plugin.jar'),
+      buildStoredZipBuffer([{ name: 'hidden.xml', content: '<mule><sub-flow name="unimported-helper"><logger level="INFO"/></sub-flow></mule>' }])
+    );
+    fs.mkdirSync(path.join(wsUnimp, 'src', 'main', 'mule'), { recursive: true });
+    fs.writeFileSync(
+      path.join(wsUnimp, 'pom.xml'),
+      '<project><dependencies><dependency><groupId>com.example</groupId><artifactId>unimp-lib</artifactId><version>1.0.0</version><classifier>mule-plugin</classifier></dependency></dependencies></project>'
+    );
+    fs.writeFileSync(
+      path.join(wsUnimp, 'src', 'main', 'mule', 'app.xml'),
+      '<mule><flow name="caller"><logger level="INFO"/><flow-ref name="unimported-helper"/></flow></mule>'
+    );
+    mockState.workspaceFolders = [{ uri: vscodeMock.Uri.file(wsUnimp) }];
+    mockState.configOverrides[path.resolve(wsUnimp)] = {
+      mavenRepository: m2Unimp,
+    };
+    invalidateConfigCache();
+    invalidateWorkspaceIndex();
+    const unimpIdx = await buildIndexForRoots([wsUnimp]);
+    const unimpApp = getAppIndexForUri(unimpIdx, path.join(wsUnimp, 'src', 'main', 'mule', 'app.xml'));
+    assert.strictEqual(resolveAppFlowRef(unimpApp, 'unimported-helper', []).state, 'missing', 'Unimported JAR XML must not expose symbols');
+
+    // 5. V120-15: APIkit media-type route parsing
+    const parsedRoute = parseApikitRouteName('post:\\orders:application\\json:orders-config');
+    assert.ok(parsedRoute);
+    assert.strictEqual(parsedRoute.method, 'POST');
+    assert.strictEqual(parsedRoute.resourcePath, 'orders');
+    assert.strictEqual(parsedRoute.mediaType, 'application/json');
+    assert.strictEqual(parsedRoute.configRef, 'orders-config');
+  });
+
+  // Scenario 17: Section 5.11 RAML 1.0 Contract Review (all 9 synthetic acceptance cases)
+  await check('Scenario 17: RAML 1.0 contract review, diffing, APIkit alignment, redaction & boundary guards', async () => {
+    const { reviewRamlContract, renderRamlMarkdownReport, renderRamlSarifReport } = require('../out/raml/ramlAnalyzer');
+    const { diffRamlContracts } = require('../out/raml/ramlDiff');
+    const { alignRamlWithApikit } = require('../out/raml/ramlApikitAligner');
+    const { discoverRamlRootDocuments } = require('../out/raml/ramlParser');
+
+    // Case 1 & 2: Standalone RAML-only folder (no pom.xml / no src/main/mule), traits, security inheritance & anonymous override
+    const ramlOnly = makeTempDir('mg-raml-standalone-');
+    fs.mkdirSync(path.join(ramlOnly, 'types'), { recursive: true });
+    fs.mkdirSync(path.join(ramlOnly, 'examples'), { recursive: true });
+    fs.writeFileSync(
+      path.join(ramlOnly, 'types', 'Order.raml'),
+      `#%RAML 1.0 DataType
+type: object
+properties:
+  id: string
+  amount: number
+  parent?: Order
+`
+    );
+    fs.writeFileSync(
+      path.join(ramlOnly, 'examples', 'order.json'),
+      JSON.stringify({ id: 'ORD-100', amount: 42.5 }, null, 2)
+    );
+    const rootApiPath = path.join(ramlOnly, 'orders-api.raml');
+    fs.writeFileSync(
+      rootApiPath,
+      `#%RAML 1.0
+title: Orders API
+version: v1
+baseUri: https://api.example.com/v1
+mediaType: application/json
+securitySchemes:
+  oauth_2_0:
+    type: OAuth 2.0
+securedBy: [oauth_2_0]
+traits:
+  paged:
+    queryParameters:
+      page?: integer
+types:
+  Order: !include types/Order.raml
+/orders:
+  get:
+    is: [paged]
+    responses:
+      200:
+        body:
+          application/json:
+            type: Order
+            example: !include examples/order.json
+      400:
+        body:
+          application/json:
+            type: object
+  post:
+    body:
+      application/json:
+        type: Order
+        example: !include examples/order.json
+    responses:
+      201:
+        body:
+          application/json:
+            type: Order
+      400:
+        body:
+          application/json:
+            type: object
+/health:
+  get:
+    securedBy: [null]
+    responses:
+      200:
+        body:
+          application/json:
+            type: object
+      500:
+        body:
+          application/json:
+            type: object
+`
+    );
+
+    const discovered = discoverRamlRootDocuments(ramlOnly);
+    assert.strictEqual(discovered.length, 1);
+    const res1 = reviewRamlContract(rootApiPath, ramlOnly);
+    assert.strictEqual(res1.contract.documentKind, 'root-api');
+    assert.strictEqual(res1.contract.operations.length, 3);
+    // Recursive DataType Order.parent?: Order must NOT cause error or stack overflow
+    assert.strictEqual(res1.findings.filter((f) => f.severity === 'error').length, 0, `Unexpected errors: ${JSON.stringify(res1.findings)}`);
+    // Explicit anonymous override /health GET must raise RAML-006
+    assert.ok(res1.findings.some((f) => f.ruleId === 'RAML-006' && /securedBy:\s*\[null\]/i.test(f.message)));
+
+    // Case 3 & 4 & 8: exchange_modules, remote https:// UNKNOWN, invalid example, undefined type, duplicate key, sensitive example redaction
+    const ramlDefects = makeTempDir('mg-raml-defects-');
+    fs.mkdirSync(path.join(ramlDefects, 'exchange_modules', 'org1', 'common-lib', '1.0.0'), { recursive: true });
+    fs.writeFileSync(
+      path.join(ramlDefects, 'exchange_modules', 'org1', 'common-lib', '1.0.0', 'CommonTypes.raml'),
+      `#%RAML 1.0 Library
+types:
+  Money:
+    type: object
+    properties:
+      currency: string
+      value: number
+`
+    );
+    const defectApi = path.join(ramlDefects, 'api.raml');
+    fs.writeFileSync(
+      defectApi,
+      `#%RAML 1.0
+title: Defect API
+version: v1
+uses:
+  common: /exchange_modules/org1/common-lib/1.0.0/CommonTypes.raml
+  remoteLib: https://anypoint.example.com/remote/lib.raml
+types:
+  Invoice:
+    type: object
+    properties:
+      id: string
+      total: common.Money
+      secret: string
+/invoices:
+  post:
+    body:
+      application/json:
+        type: MissingTypeName
+    responses:
+      200:
+        body:
+          application/json:
+            type: Invoice
+            example:
+              id: "INV-1"
+              password: "SYNTHETIC_RAML_SECRET_VALUE"
+              total: "not-an-object"
+  get:
+    description: first
+    description: duplicate-key
+    responses:
+      200:
+        body:
+          application/json:
+            type: Invoice
+`
+    );
+    const resDefects = reviewRamlContract(defectApi, ramlDefects);
+    assert.ok(resDefects.contract.unresolvedDependencies.some((d) => d.reason === 'unresolved-remote'), 'Remote https:// import must be UNKNOWN');
+    assert.ok(resDefects.findings.some((f) => f.ruleId === 'RAML-001' && /duplicate/i.test(f.message)), 'Duplicate YAML key must trigger RAML-001');
+    assert.ok(resDefects.findings.some((f) => f.ruleId === 'RAML-003' && f.message.includes('MissingTypeName')), 'Undefined type must trigger RAML-003');
+    assert.ok(resDefects.findings.some((f) => f.ruleId === 'RAML-004'), 'Invalid example must trigger RAML-004');
+    assert.ok(!resDefects.markdown.includes('SYNTHETIC_RAML_SECRET_VALUE'), 'Markdown report must redact sensitive example values');
+    assert.ok(!resDefects.sarifJson.includes('SYNTHETIC_RAML_SECRET_VALUE'), 'SARIF report must redact sensitive example values');
+
+    // Case 5: APIkit media-type route alignment
+    const apikitWs = makeTempDir('mg-raml-apikit-');
+    fs.mkdirSync(path.join(apikitWs, 'src', 'main', 'mule'), { recursive: true });
+    fs.writeFileSync(path.join(apikitWs, 'pom.xml'), '<project><artifactId>orders-api</artifactId></project>');
+    fs.writeFileSync(
+      path.join(apikitWs, 'src', 'main', 'mule', 'orders-api.xml'),
+      `<mule>
+  <apikit:config name="orders-config" api="orders-api.raml"/>
+  <flow name="get:\\orders:orders-config"><logger level="INFO"/></flow>
+  <flow name="post:\\orders:application\\json:orders-config"><logger level="INFO"/></flow>
+</mule>`
+    );
+    invalidateWorkspaceIndex();
+    const alignment = await alignRamlWithApikit(res1.contract, apikitWs);
+    assert.strictEqual(alignment.apikitConfigs.length, 1);
+    assert.ok(alignment.mappings.some((r) => r.method === 'POST' && r.path === '/orders' && r.status === 'mapped'));
+    assert.ok(alignment.mappings.some((r) => r.method === 'GET' && r.path === '/health' && r.status === 'unmapped'));
+    assert.ok(alignment.findings.some((f) => f.ruleId === 'RAML-010'));
+
+    // Case 6 & 7: RAML semantic diff (request-breaking, response-breaking, additive-compatible, missing-dependency not-comparable)
+    const diffDir = makeTempDir('mg-raml-diff-');
+    const baseRaml = path.join(diffDir, 'base.raml');
+    const targetRaml = path.join(diffDir, 'target.raml');
+    fs.writeFileSync(
+      baseRaml,
+      `#%RAML 1.0
+title: Diff API
+version: v1
+types:
+  CreateReq:
+    type: object
+    properties:
+      name: string
+  ItemResp:
+    type: object
+    properties:
+      id: string
+      legacyCode: string
+/items:
+  post:
+    body:
+      application/json:
+        type: CreateReq
+    responses:
+      200:
+        body:
+          application/json:
+            type: ItemResp
+`
+    );
+    fs.writeFileSync(
+      targetRaml,
+      `#%RAML 1.0
+title: Diff API
+version: v2
+types:
+  CreateReq:
+    type: object
+    properties:
+      name: string
+      mandatoryNewField: string
+  ItemResp:
+    type: object
+    properties:
+      id: string
+      optionalExtra?: string
+/items:
+  post:
+    body:
+      application/json:
+        type: CreateReq
+    responses:
+      200:
+        body:
+          application/json:
+            type: ItemResp
+/items/health:
+  get:
+    responses:
+      200:
+        body:
+          application/json:
+            type: object
+`
+    );
+    const baseParsed = reviewRamlContract(baseRaml, diffDir).contract;
+    const targetParsed = reviewRamlContract(targetRaml, diffDir).contract;
+    const diffRes = diffRamlContracts(baseParsed, targetParsed);
+    assert.strictEqual(diffRes.comparable, true);
+    assert.ok(diffRes.changes.some((c) => c.ruleId === 'RAML-008' && c.direction === 'request-breaking'));
+    assert.ok(diffRes.changes.some((c) => c.ruleId === 'RAML-009' && c.direction === 'response-breaking'));
+    assert.ok(diffRes.changes.some((c) => c.direction === 'additive-compatible'));
+
+    const notCompRes = diffRamlContracts(resDefects.contract, targetParsed);
+    assert.strictEqual(notCompRes.comparable, false, 'Missing/remote dependency on either side must produce not-comparable');
+
+    // Case 9: Path traversal ../ and Windows junction escape rejected
+    const boundParent = makeTempDir('mg-raml-bound-');
+    const boundRoot = path.join(boundParent, 'project');
+    const boundOutside = path.join(boundParent, 'outside');
+    fs.mkdirSync(boundRoot, { recursive: true });
+    fs.mkdirSync(boundOutside, { recursive: true });
+    fs.writeFileSync(path.join(boundOutside, 'secret.raml'), '#%RAML 1.0 DataType\ntype: object\n');
+    const ramlJunc = path.join(boundRoot, 'ext-link');
+    fs.symlinkSync(boundOutside, ramlJunc, process.platform === 'win32' ? 'junction' : 'dir');
+    const travApi = path.join(boundRoot, 'api.raml');
+    fs.writeFileSync(
+      travApi,
+      `#%RAML 1.0
+title: Boundary API
+version: v1
+types:
+  Esc1: !include ../outside/secret.raml
+  Esc2: !include ext-link/secret.raml
+/test:
+  get:
+    responses:
+      200:
+        body:
+          application/json:
+            type: object
+`
+    );
+    const boundRes = reviewRamlContract(travApi, boundRoot);
+    const unsafeCount = boundRes.contract.unresolvedDependencies.filter((d) => d.reason === 'unsafe-path').length;
+    assert.strictEqual(unsafeCount, 2, `Expected both ../ and junction escapes to be rejected, got ${unsafeCount}`);
+  });
+
+  console.log(`\nALL ${results.length}/17 ACCEPTANCE SCENARIOS PASSED!`);
 }
 
 runAll()

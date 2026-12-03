@@ -14,9 +14,22 @@ import java.util.List;
 public class ReportGenerator {
 
     public static int calculateQualityScore(List<Finding> findings) {
+        return calculateQualityScore(findings, findings != null && !findings.isEmpty() ? findings.size() : 0);
+    }
+
+    /**
+     * Penalty-based CI quality score. Returns -1 (Insufficient Evidence) when zero Mule files/checks
+     * were evaluated, preventing an empty/unscanned directory from reporting 100/100.
+     */
+    public static int calculateQualityScore(List<Finding> findings, int evaluatedFileCount) {
+        if (evaluatedFileCount <= 0 && (findings == null || findings.isEmpty())) {
+            return -1;
+        }
         int score = 100;
-        for (Finding f : findings) {
-            score -= f.getSeverity().getPenalty();
+        if (findings != null) {
+            for (Finding f : findings) {
+                score -= f.getSeverity().getPenalty();
+            }
         }
         return Math.max(0, score);
     }
@@ -26,9 +39,15 @@ public class ReportGenerator {
         log.info("\u001B[1;36m[MuleGuard]\u001B[0m MuleSoft Code Review & Architecture Quality Audit");
         log.info("------------------------------------------------------------------------");
 
+        if (score < 0) {
+            log.warn("\u001B[1;33m[INSUFFICIENT EVIDENCE]\u001B[0m No Mule XML, DataWeave, or config files were evaluated.");
+            log.info("Quality Score: N/A (Insufficient Evidence)");
+            return;
+        }
+
         if (findings.isEmpty()) {
-            log.info("\u001B[1;32m[PASS]\u001B[0m Clean bill of health! No security or best-practice violations detected.");
-            log.info("\u001B[1;32mQuality Score: 100/100 (Grade: A+)\u001B[0m");
+            log.info("\u001B[1;32m[PASS]\u001B[0m No static-rule violations detected across evaluated files (CI penalty score; does not replace manual/runtime checks).");
+            log.info("\u001B[1;32mCI Rule Score: 100/100 (Grade: A)\u001B[0m");
             return;
         }
 
@@ -198,13 +217,14 @@ public class ReportGenerator {
     public static void generateScoreBadge(File outputDir, int score) {
         if (!outputDir.exists()) outputDir.mkdirs();
         File svgFile = new File(outputDir, "muleguard-score.svg");
-        String color = score < 60 ? "#e05d44" : (score < 80 ? "#dfb317" : "#4c1");
-        String value = score + "/100";
-        String svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"124\" height=\"20\" role=\"img\" aria-label=\"muleguard: " + value + "\">\n"
-            + "  <clipPath id=\"r\"><rect width=\"124\" height=\"20\" rx=\"3\" fill=\"#fff\"/></clipPath>\n"
-            + "  <g clip-path=\"url(#r)\"><rect width=\"70\" height=\"20\" fill=\"#555\"/><rect x=\"70\" width=\"54\" height=\"20\" fill=\"" + color + "\"/></g>\n"
+        boolean insufficient = score < 0;
+        String color = insufficient ? "#9f9f9f" : (score < 60 ? "#e05d44" : (score < 80 ? "#dfb317" : "#4c1"));
+        String value = insufficient ? "insufficient" : (score + "/100");
+        String svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"144\" height=\"20\" role=\"img\" aria-label=\"muleguard: " + value + "\">\n"
+            + "  <clipPath id=\"r\"><rect width=\"144\" height=\"20\" rx=\"3\" fill=\"#fff\"/></clipPath>\n"
+            + "  <g clip-path=\"url(#r)\"><rect width=\"70\" height=\"20\" fill=\"#555\"/><rect x=\"70\" width=\"74\" height=\"20\" fill=\"" + color + "\"/></g>\n"
             + "  <g fill=\"#fff\" text-anchor=\"middle\" font-family=\"Verdana,Geneva,DejaVu Sans,sans-serif\" font-size=\"11\">\n"
-            + "    <text x=\"35\" y=\"14\">muleguard</text><text x=\"97\" y=\"14\">" + value + "</text>\n"
+            + "    <text x=\"35\" y=\"14\">muleguard</text><text x=\"107\" y=\"14\">" + value + "</text>\n"
             + "  </g>\n"
             + "</svg>\n";
         writeFile(svgFile, svg);
@@ -224,7 +244,8 @@ public class ReportGenerator {
         s = s.replaceAll("\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b", "[REDACTED_AWS_KEY]");
         s = s.replaceAll("\\beyJ[A-Za-z0-9\\-_=]+\\.[A-Za-z0-9\\-_=]+\\.?[A-Za-z0-9\\-_.+/=]*\\b", "[REDACTED_JWT]");
         s = s.replaceAll("-----BEGIN (?:[A-Z ]*?)PRIVATE KEY-----[\\s\\S]*?(?:-----END (?:[A-Z ]*?)PRIVATE KEY-----|$)", "[REDACTED_PRIVATE_KEY]");
-        s = s.replaceAll("(?i)(\\b(?:password|client_?secret|api_?key|access_?token|bearer|authorization)\\s*[:=]\\s*[\"'])(?!\\$\\{|\\#\\[|\\!\\[)([^\"']+)([\"'])", "$1[REDACTED]$3");
+        s = s.replaceAll("(?i)([\"']?(?:password|passwd|pwd|client_?secret|client-secret|api_?key|api-key|access_?token|bearer|authorization|secret|private_?key)[\"']?\\s*[:=]\\s*[\"'])(?!\\$\\{|\\#\\[|\\!\\[)([^\"'\\r\\n]+)([\"'])", "$1[REDACTED]$3");
+        s = s.replaceAll("(?i)([\"']?(?:password|passwd|pwd|client_?secret|client-secret|api_?key|api-key|access_?token|bearer|authorization|secret|private_?key)[\"']?\\s*[:=]\\s*)(?![\"']|\\$\\{|\\#\\[|\\!\\[|\\[REDACTED)([^\\s,}\\]\"';#]+)", "$1[REDACTED]");
         return s;
     }
 

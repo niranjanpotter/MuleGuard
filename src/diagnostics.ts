@@ -26,6 +26,7 @@ import {
   FlowInfo,
   getAppIndexForUri,
   getCachedIndex,
+  parseApikitRouteName,
   resolveAppFlowRef,
   WorkspaceIndex,
 } from './workspaceIndex';
@@ -481,7 +482,7 @@ export function analyzeDocument(
       const outsideTry = f.body.replace(/<try\b[\s\S]*?<\/try\s*>/gi, ' ');
       const ehRefMatch = /<error-handler\s+[^>]*?(?<![\w:-])ref\s*=\s*["']([^"']+)["']/i.exec(outsideTry);
       const apikitRouterMatch = /<apikit:router\b[^>]*?(?<![\w:-])config-ref\s*=\s*["']([^"']+)["']/i.exec(outsideTry);
-      const routeMatch = /^(get|post|put|patch|delete|head|options):\\[^:]+:([^:\s]+)/i.exec(f.name);
+      const parsedRoute = parseApikitRouteName(f.name);
 
       return {
         appRoot: cfg.rootPath ?? '',
@@ -495,8 +496,8 @@ export function analyzeDocument(
         errorHandlerRef: ehRefMatch?.[1]?.trim(),
         flowRefs: [],
         hasLogger: LOGGER_REGEX.test(outsideTry),
-        isApikitRoute: Boolean(routeMatch),
-        apikitConfigRef: routeMatch?.[2],
+        isApikitRoute: Boolean(parsedRoute),
+        apikitConfigRef: parsedRoute?.configRef,
         isApikitMain: /<apikit:router(?=[\s/>])/i.test(outsideTry) || /-main$/i.test(f.name),
         apikitRouterConfigRef: apikitRouterMatch?.[1]?.trim(),
         listenerPaths: [],
