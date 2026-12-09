@@ -53,7 +53,7 @@ public class CheckMojo extends AbstractMojo {
         RuleEngine engine = new RuleEngine();
         List<Finding> findings = engine.scanProject(projectBaseDir);
 
-        int qualityScore = ReportGenerator.calculateQualityScore(findings);
+        int qualityScore = ReportGenerator.calculateQualityScore(findings, engine.getLastEvaluatedFileCount());
 
         // 1. Console Output
         ReportGenerator.printConsoleReport(getLog(), findings, qualityScore, minScore);

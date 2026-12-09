@@ -14,13 +14,16 @@ import java.util.regex.Pattern;
 public class ConfigLoader {
 
     private final List<String> secretProviders = new ArrayList<String>(Arrays.asList("secure::", "aws-secrets::", "aws-s3::"));
-    private final List<String> acceptedLoggingFlows = new ArrayList<String>(Arrays.asList("mule-logging-utilFlow", "*-logger", "*logging*"));
+    private final List<String> acceptedLoggingFlows = new ArrayList<String>();
     private final List<String> namingIgnorePatterns = new ArrayList<String>(Arrays.asList("^(get|post|put|patch|delete|head|options):\\\\", "-main$"));
     private final List<String> environments = new ArrayList<String>(Arrays.asList(
-        "dev", "development", "test", "qa", "sit", "uat", "tlb", "sandbox", "stage", "staging", "prod", "production", "local"
+        "dev", "development", "test", "qa", "sit", "uat", "sandbox", "stage", "staging", "prod", "production", "local"
     ));
     private final Map<String, String> ruleSeverities = new HashMap<String, String>();
-    private final Set<String> baselineKeys = new HashSet<String>();
+    private final Map<String, Integer> baselineCounts = new HashMap<String, Integer>();
+    private final Set<String> externalFlowSymbols = new HashSet<String>();
+    private final Set<String> externalErrorHandlerSymbols = new HashSet<String>();
+    private final List<String> configWarnings = new ArrayList<String>();
 
     private int minDepth = 3;
     private int maxPerFile = 20;
@@ -38,6 +41,11 @@ public class ConfigLoader {
         if (!file.exists()) return;
         try {
             String raw = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            String trimmed = raw.trim();
+            if (!(trimmed.startsWith("{") && trimmed.endsWith("}"))) {
+                configWarnings.add("Malformed .muleguard.json (expected top-level JSON object): " + file.getAbsolutePath());
+                return;
+            }
 
             // Parse secretProviders array
             List<String> parsedProviders = extractJsonStringArray(raw, "secretProviders");
@@ -51,6 +59,26 @@ public class ConfigLoader {
             if (!parsedFlows.isEmpty()) {
                 acceptedLoggingFlows.clear();
                 acceptedLoggingFlows.addAll(parsedFlows);
+            }
+
+            // Parse externalSymbols declarations
+            Matcher extArr = Pattern.compile("\"externalSymbols\"\\s*:\\s*\\[([\\s\\S]*?)\\]").matcher(raw);
+            if (extArr.find()) {
+                Matcher extObj = Pattern.compile("\\{([^}]*)\\}").matcher(extArr.group(1));
+                while (extObj.find()) {
+                    String objText = extObj.group(1);
+                    Matcher nameM = Pattern.compile("\"name\"\\s*:\\s*\"([^\"]+)\"").matcher(objText);
+                    if (nameM.find()) {
+                        String symName = nameM.group(1).trim();
+                        Matcher kindM = Pattern.compile("\"kind\"\\s*:\\s*\"([^\"]+)\"").matcher(objText);
+                        String kind = kindM.find() ? kindM.group(1).trim().toLowerCase() : "flow";
+                        if ("error-handler".equals(kind)) {
+                            externalErrorHandlerSymbols.add(symName);
+                        } else {
+                            externalFlowSymbols.add(symName);
+                        }
+                    }
+                }
             }
 
             // Parse minDepth & maxPerFile
@@ -71,20 +99,46 @@ public class ConfigLoader {
             while (om.find()) {
                 ruleSeverities.put(om.group(1).toUpperCase(), om.group(2).toLowerCase());
             }
-        } catch (Exception ignored) {}
+        } catch (Exception ex) {
+            configWarnings.add("Failed to parse .muleguard.json: " + ex.getMessage());
+        }
     }
 
     private void loadBaselineJson(File file) {
         if (!file.exists()) return;
         try {
             String raw = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            String trimmed = raw.trim();
+            if (!(trimmed.startsWith("{") && trimmed.endsWith("}")) && !(trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+                configWarnings.add("Malformed .muleguard-baseline.json: " + file.getAbsolutePath());
+                return;
+            }
             Pattern entryPattern = Pattern.compile("\\{[^}]*\"file\"\\s*:\\s*\"([^\"]+)\"[^}]*\"rule\"\\s*:\\s*\"([^\"]+)\"[^}]*\"hash\"\\s*:\\s*\"([^\"]+)\"[^}]*\\}");
             Matcher m = entryPattern.matcher(raw);
             while (m.find()) {
                 String key = m.group(1).replace("\\", "/") + "::" + m.group(2) + "::" + m.group(3);
-                baselineKeys.add(key);
+                Integer cur = baselineCounts.get(key);
+                baselineCounts.put(key, cur == null ? 1 : cur + 1);
             }
-        } catch (Exception ignored) {}
+        } catch (Exception ex) {
+            configWarnings.add("Failed to parse .muleguard-baseline.json: " + ex.getMessage());
+        }
+    }
+
+    public boolean hasExternalSymbol(String kind, String name) {
+        if (name == null) return false;
+        if ("error-handler".equalsIgnoreCase(kind)) {
+            return externalErrorHandlerSymbols.contains(name);
+        }
+        return externalFlowSymbols.contains(name);
+    }
+
+    public Set<String> getExternalErrorHandlers() {
+        return Collections.unmodifiableSet(externalErrorHandlerSymbols);
+    }
+
+    public List<String> getConfigWarnings() {
+        return configWarnings;
     }
 
     public boolean isRuleOff(String ruleId) {
@@ -101,13 +155,19 @@ public class ConfigLoader {
     }
 
     public boolean isBaselined(File baseDir, Finding finding, String sourceLine) {
-        if (baselineKeys.isEmpty()) return false;
+        if (baselineCounts.isEmpty()) return false;
         try {
             String rel = baseDir.toPath().toAbsolutePath().normalize()
                 .relativize(new File(finding.getFilePath()).toPath().toAbsolutePath().normalize())
                 .toString().replace("\\", "/");
             String hash = sha1(sourceLine.trim());
-            return baselineKeys.contains(rel + "::" + finding.getRuleId() + "::" + hash);
+            String key = rel + "::" + finding.getRuleId() + "::" + hash;
+            Integer remaining = baselineCounts.get(key);
+            if (remaining != null && remaining > 0) {
+                baselineCounts.put(key, remaining - 1);
+                return true;
+            }
+            return false;
         } catch (Exception e) {
             return false;
         }
@@ -148,8 +208,21 @@ public class ConfigLoader {
     }
 
     public static boolean globMatches(String text, String glob) {
-        String regex = "^" + glob.replace(".", "\\.").replace("*", ".*").replace("?", ".") + "$";
-        return Pattern.compile(regex, Pattern.CASE_INSENSITIVE).matcher(text).matches();
+        StringBuilder regex = new StringBuilder("^");
+        for (int i = 0; i < glob.length(); i++) {
+            char ch = glob.charAt(i);
+            if (ch == '*') {
+                regex.append(".*");
+            } else if (ch == '?') {
+                regex.append('.');
+            } else if ("\\.^$+{}[]()|".indexOf(ch) >= 0) {
+                regex.append('\\').append(ch);
+            } else {
+                regex.append(ch);
+            }
+        }
+        regex.append('$');
+        return Pattern.compile(regex.toString(), Pattern.CASE_INSENSITIVE).matcher(text).matches();
     }
 
     public List<String> getEnvironments() {

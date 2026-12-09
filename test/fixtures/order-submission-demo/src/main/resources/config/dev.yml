@@ -1,0 +1,8 @@
+https:
+  port: "8082"
+fulfillment:
+  host: "orders-dev.example.internal"
+  port: "443"
+http:
+  timeout:
+    response: "5000"

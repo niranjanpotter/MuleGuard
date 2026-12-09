@@ -14,9 +14,22 @@ import java.util.List;
 public class ReportGenerator {
 
     public static int calculateQualityScore(List<Finding> findings) {
+        return calculateQualityScore(findings, findings != null && !findings.isEmpty() ? findings.size() : 0);
+    }
+
+    /**
+     * Penalty-based CI quality score. Returns -1 (Insufficient Evidence) when zero Mule files/checks
+     * were evaluated, preventing an empty/unscanned directory from reporting 100/100.
+     */
+    public static int calculateQualityScore(List<Finding> findings, int evaluatedFileCount) {
+        if (evaluatedFileCount <= 0 && (findings == null || findings.isEmpty())) {
+            return -1;
+        }
         int score = 100;
-        for (Finding f : findings) {
-            score -= f.getSeverity().getPenalty();
+        if (findings != null) {
+            for (Finding f : findings) {
+                score -= f.getSeverity().getPenalty();
+            }
         }
         return Math.max(0, score);
     }
@@ -26,9 +39,15 @@ public class ReportGenerator {
         log.info("\u001B[1;36m[MuleGuard]\u001B[0m MuleSoft Code Review & Architecture Quality Audit");
         log.info("------------------------------------------------------------------------");
 
+        if (score < 0) {
+            log.warn("\u001B[1;33m[INSUFFICIENT EVIDENCE]\u001B[0m No Mule XML, DataWeave, or config files were evaluated.");
+            log.info("Quality Score: N/A (Insufficient Evidence)");
+            return;
+        }
+
         if (findings.isEmpty()) {
-            log.info("\u001B[1;32m[PASS]\u001B[0m Clean bill of health! No security or best-practice violations detected.");
-            log.info("\u001B[1;32mQuality Score: 100/100 (Grade: A+)\u001B[0m");
+            log.info("\u001B[1;32m[PASS]\u001B[0m No static-rule violations detected across evaluated files (CI penalty score; does not replace manual/runtime checks).");
+            log.info("\u001B[1;32mCI Rule Score: 100/100 (Grade: A)\u001B[0m");
             return;
         }
 
@@ -48,9 +67,9 @@ public class ReportGenerator {
                 f.getRuleId(),
                 shortPath,
                 f.getLineNumber(),
-                f.getMessage()
+                redactSecrets(f.getMessage())
             ));
-            log.info(String.format("       \u001B[32mRecommendation:\u001B[0m %s", f.getRecommendation()));
+            log.info(String.format("       \u001B[32mRecommendation:\u001B[0m %s", redactSecrets(f.getRecommendation())));
         }
 
         log.info("------------------------------------------------------------------------");
@@ -69,7 +88,9 @@ public class ReportGenerator {
 
         StringBuilder sb = new StringBuilder();
         sb.append("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n")
-          .append("<meta charset=\"UTF-8\">\n<title>MuleGuard Code Review Report</title>\n")
+          .append("<meta charset=\"UTF-8\">\n")
+          .append("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline';\">\n")
+          .append("<title>MuleGuard Code Review Report</title>\n")
           .append("<style>\n")
           .append("body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background: #0b1220; color: #e2e8f0; margin: 0; padding: 24px; }\n")
           .append(".header { display: flex; align-items: center; justify-content: space-between; border-bottom: 2px solid #1e293b; padding-bottom: 16px; margin-bottom: 24px; }\n")
@@ -100,11 +121,11 @@ public class ReportGenerator {
             if (idx != -1) shortPath = shortPath.substring(idx);
 
             sb.append("<tr>")
-              .append("<td class=\"").append(sevClass).append("\">").append(f.getSeverity().name()).append("</td>")
-              .append("<td>").append(f.getRuleId()).append("</td>")
-              .append("<td>").append(shortPath).append(":").append(f.getLineNumber()).append("</td>")
-              .append("<td>").append(escapeHtml(f.getMessage())).append("</td>")
-              .append("<td style=\"color:#38bdf8;\">").append(escapeHtml(f.getRecommendation())).append("</td>")
+              .append("<td class=\"").append(sevClass).append("\">").append(escapeHtml(f.getSeverity().name())).append("</td>")
+              .append("<td>").append(escapeHtml(f.getRuleId())).append("</td>")
+              .append("<td>").append(escapeHtml(shortPath)).append(":").append(f.getLineNumber()).append("</td>")
+              .append("<td>").append(escapeHtml(redactSecrets(f.getMessage()))).append("</td>")
+              .append("<td style=\"color:#38bdf8;\">").append(escapeHtml(redactSecrets(f.getRecommendation()))).append("</td>")
               .append("</tr>\n");
         }
         sb.append("</tbody>\n</table>\n</body>\n</html>");
@@ -119,7 +140,7 @@ public class ReportGenerator {
         StringBuilder sb = new StringBuilder();
         sb.append("{\n")
           .append("  \"tool\": \"MuleGuard Maven Plugin\",\n")
-          .append("  \"version\": \"1.1.0\",\n")
+          .append("  \"version\": \"1.2.0\",\n")
           .append("  \"score\": ").append(score).append(",\n")
           .append("  \"timestamp\": \"").append(new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'").format(new Date())).append("\",\n")
           .append("  \"totalFindings\": ").append(findings.size()).append(",\n")
@@ -128,13 +149,13 @@ public class ReportGenerator {
         for (int i = 0; i < findings.size(); i++) {
             Finding f = findings.get(i);
             sb.append("    {\n")
-              .append("      \"ruleId\": \"").append(f.getRuleId()).append("\",\n")
-              .append("      \"ruleName\": \"").append(f.getRuleName()).append("\",\n")
-              .append("      \"severity\": \"").append(f.getSeverity().name()).append("\",\n")
-              .append("      \"file\": \"").append(f.getFilePath().replace("\\", "/")).append("\",\n")
+              .append("      \"ruleId\": \"").append(escapeJson(f.getRuleId())).append("\",\n")
+              .append("      \"ruleName\": \"").append(escapeJson(f.getRuleName())).append("\",\n")
+              .append("      \"severity\": \"").append(escapeJson(f.getSeverity().name())).append("\",\n")
+              .append("      \"file\": \"").append(escapeJson(f.getFilePath().replace("\\", "/"))).append("\",\n")
               .append("      \"line\": ").append(f.getLineNumber()).append(",\n")
-              .append("      \"message\": \"").append(escapeJson(f.getMessage())).append("\",\n")
-              .append("      \"recommendation\": \"").append(escapeJson(f.getRecommendation())).append("\"\n")
+              .append("      \"message\": \"").append(escapeJson(redactSecrets(f.getMessage()))).append("\",\n")
+              .append("      \"recommendation\": \"").append(escapeJson(redactSecrets(f.getRecommendation()))).append("\"\n")
               .append("    }").append(i < findings.size() - 1 ? "," : "").append("\n");
         }
         sb.append("  ]\n}");
@@ -173,9 +194,9 @@ public class ReportGenerator {
             } catch (Exception ignored) {}
 
             sb.append("        {\n")
-              .append("          \"ruleId\": \"").append(f.getRuleId()).append("\",\n")
+              .append("          \"ruleId\": \"").append(escapeJson(f.getRuleId())).append("\",\n")
               .append("          \"level\": \"").append(level).append("\",\n")
-              .append("          \"message\": { \"text\": \"").append(escapeJson(f.getMessage() + " " + f.getRecommendation())).append("\" },\n")
+              .append("          \"message\": { \"text\": \"").append(escapeJson(redactSecrets(f.getMessage() + " " + f.getRecommendation()))).append("\" },\n")
               .append("          \"locations\": [{\n")
               .append("            \"physicalLocation\": {\n")
               .append("              \"artifactLocation\": { \"uri\": \"").append(escapeJson(relUri)).append("\" },\n")
@@ -196,13 +217,14 @@ public class ReportGenerator {
     public static void generateScoreBadge(File outputDir, int score) {
         if (!outputDir.exists()) outputDir.mkdirs();
         File svgFile = new File(outputDir, "muleguard-score.svg");
-        String color = score < 60 ? "#e05d44" : (score < 80 ? "#dfb317" : "#4c1");
-        String value = score + "/100";
-        String svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"124\" height=\"20\" role=\"img\" aria-label=\"muleguard: " + value + "\">\n"
-            + "  <clipPath id=\"r\"><rect width=\"124\" height=\"20\" rx=\"3\" fill=\"#fff\"/></clipPath>\n"
-            + "  <g clip-path=\"url(#r)\"><rect width=\"70\" height=\"20\" fill=\"#555\"/><rect x=\"70\" width=\"54\" height=\"20\" fill=\"" + color + "\"/></g>\n"
+        boolean insufficient = score < 0;
+        String color = insufficient ? "#9f9f9f" : (score < 60 ? "#e05d44" : (score < 80 ? "#dfb317" : "#4c1"));
+        String value = insufficient ? "insufficient" : (score + "/100");
+        String svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"144\" height=\"20\" role=\"img\" aria-label=\"muleguard: " + value + "\">\n"
+            + "  <clipPath id=\"r\"><rect width=\"144\" height=\"20\" rx=\"3\" fill=\"#fff\"/></clipPath>\n"
+            + "  <g clip-path=\"url(#r)\"><rect width=\"70\" height=\"20\" fill=\"#555\"/><rect x=\"70\" width=\"74\" height=\"20\" fill=\"" + color + "\"/></g>\n"
             + "  <g fill=\"#fff\" text-anchor=\"middle\" font-family=\"Verdana,Geneva,DejaVu Sans,sans-serif\" font-size=\"11\">\n"
-            + "    <text x=\"35\" y=\"14\">muleguard</text><text x=\"97\" y=\"14\">" + value + "</text>\n"
+            + "    <text x=\"35\" y=\"14\">muleguard</text><text x=\"107\" y=\"14\">" + value + "</text>\n"
             + "  </g>\n"
             + "</svg>\n";
         writeFile(svgFile, svg);
@@ -216,9 +238,20 @@ public class ReportGenerator {
         } catch (IOException ignored) {}
     }
 
+    private static String redactSecrets(String text) {
+        if (text == null) return "";
+        String s = text;
+        s = s.replaceAll("\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b", "[REDACTED_AWS_KEY]");
+        s = s.replaceAll("\\beyJ[A-Za-z0-9\\-_=]+\\.[A-Za-z0-9\\-_=]+\\.?[A-Za-z0-9\\-_.+/=]*\\b", "[REDACTED_JWT]");
+        s = s.replaceAll("-----BEGIN (?:[A-Z ]*?)PRIVATE KEY-----[\\s\\S]*?(?:-----END (?:[A-Z ]*?)PRIVATE KEY-----|$)", "[REDACTED_PRIVATE_KEY]");
+        s = s.replaceAll("(?i)([\"']?(?:password|passwd|pwd|client_?secret|client-secret|api_?key|api-key|access_?token|bearer|authorization|secret|private_?key)[\"']?\\s*[:=]\\s*[\"'])(?!\\$\\{|\\#\\[|\\!\\[)([^\"'\\r\\n]+)([\"'])", "$1[REDACTED]$3");
+        s = s.replaceAll("(?i)([\"']?(?:password|passwd|pwd|client_?secret|client-secret|api_?key|api-key|access_?token|bearer|authorization|secret|private_?key)[\"']?\\s*[:=]\\s*)(?![\"']|\\$\\{|\\#\\[|\\!\\[|\\[REDACTED)([^\\s,}\\]\"';#]+)", "$1[REDACTED]");
+        return s;
+    }
+
     private static String escapeHtml(String text) {
         if (text == null) return "";
-        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;");
     }
 
     private static String escapeJson(String text) {

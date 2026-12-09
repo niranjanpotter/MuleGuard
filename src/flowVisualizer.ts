@@ -2,6 +2,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { CONNECTOR_KNOWLEDGE } from './connectorKnowledge';
 import { extractFlows, maskXmlComments } from './diagnostics';
+import { escapeHtml, redactSecretText } from './types';
 
 interface ElementDetail {
   id: string;
@@ -89,7 +90,11 @@ export class FlowVisualizerPanel {
       const attrRegex = /([a-zA-Z0-9_:-]+)\s*=\s*["']([^"']*)["']/g;
       let attrMatch: RegExpExecArray | null;
       while ((attrMatch = attrRegex.exec(attrString)) !== null) {
-        attributes[attrMatch[1]] = attrMatch[2];
+        const key = attrMatch[1];
+        const rawVal = attrMatch[2];
+        attributes[key] = /secret|password|token|apikey|authorization/i.test(key)
+          ? redactSecretText(`${key}="${rawVal}"`).replace(/^[^=]+="?|"?$/g, '')
+          : redactSecretText(rawVal);
       }
 
       // Check knowledge base
@@ -109,7 +114,7 @@ export class FlowVisualizerPanel {
         if (endIdx !== -1) {
           const bodyContent = rawBody.slice(match.index + fullTag.length, endIdx).trim();
           if (bodyContent.length > 0 && bodyContent.length < 500) {
-            innerText = bodyContent;
+            innerText = redactSecretText(bodyContent);
           }
         }
       }
@@ -143,14 +148,15 @@ export class FlowVisualizerPanel {
       };
     });
 
-    const flowsJson = JSON.stringify(parsedFlows);
+    const flowsJson = JSON.stringify(parsedFlows).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
 
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Architecture Inspector: ${baseName}</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
+  <title>Architecture Inspector: ${escapeHtml(baseName)}</title>
   <style>
     :root {
       --bg: var(--vscode-editor-background, #1e1e1e);
@@ -349,8 +355,8 @@ export class FlowVisualizerPanel {
   <div class="canvas">
     <div class="header">
       <div>
-        <h2>Mule 4 Architecture & Flow Inspector</h2>
-        <span style="color:var(--muted); font-size:0.9em;">File: <code>${baseName}</code></span>
+        <h2>Mule 4 Architecture &amp; Flow Inspector</h2>
+        <span style="color:var(--muted); font-size:0.9em;">File: <code>${escapeHtml(baseName)}</code></span>
       </div>
       <div class="badge">${flows.length} Flow(s) Analyzed</div>
     </div>
@@ -359,15 +365,15 @@ export class FlowVisualizerPanel {
       <div class="flow-container">
         <div class="flow-title">
           <span>⚡</span>
-          <span>${flow.name}</span>
+          <span>${escapeHtml(flow.name)}</span>
           <span style="font-size:0.75em; color:var(--muted); font-weight:normal;">(${flow.elements.length} components)</span>
         </div>
         <div class="pipeline">
           ${flow.elements.length === 0 ? '<span style="color:var(--muted);">(Empty Flow)</span>' : ''}
           ${flow.elements.map((elem, idx) => `
-            <div class="node-card ${elem.categoryClass}" id="${elem.id}" onclick="inspectElement('${elem.id}')">
+            <div class="node-card ${escapeHtml(elem.categoryClass)}" id="${escapeHtml(elem.id)}" data-elem-id="${escapeHtml(elem.id)}">
               <span>${elem.icon}</span>
-              <span>${elem.name}</span>
+              <span>${escapeHtml(elem.name)}</span>
             </div>
             ${idx < flow.elements.length - 1 ? '<div class="arrow">➔</div>' : ''}
           `).join('')}
@@ -447,7 +453,14 @@ export class FlowVisualizerPanel {
       } else {
         keys.forEach(k => {
           const row = document.createElement('tr');
-          row.innerHTML = '<td class="prop-key">' + k + '</td><td class="prop-val">' + data.attributes[k] + '</td>';
+          const kCell = document.createElement('td');
+          kCell.className = 'prop-key';
+          kCell.textContent = k;
+          const vCell = document.createElement('td');
+          vCell.className = 'prop-val';
+          vCell.textContent = String(data.attributes[k] ?? '');
+          row.appendChild(kCell);
+          row.appendChild(vCell);
           table.appendChild(row);
         });
       }
@@ -465,8 +478,11 @@ export class FlowVisualizerPanel {
       docBtn.href = data.docsUrl;
     }
 
-    // Auto-select first component if available
+    // Auto-select first component and wire click listeners without inline onclick JS interpolation
     window.addEventListener('DOMContentLoaded', () => {
+      document.querySelectorAll('.node-card[data-elem-id]').forEach(el => {
+        el.addEventListener('click', () => inspectElement(el.getAttribute('data-elem-id')));
+      });
       const firstId = Object.keys(elementMap)[0];
       if (firstId) inspectElement(firstId);
     });

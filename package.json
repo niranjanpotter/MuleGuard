@@ -1,8 +1,8 @@
 {
   "name": "muleguard",
   "displayName": "MuleGuard -- MuleSoft Code Review",
-  "description": "Real-time linting, security scanning, connector & DataWeave hover intelligence, and structured code review for MuleSoft Mule 4 applications.",
-  "version": "1.1.0",
+  "description": "Real-time linting, security scanning, connector & DataWeave hover intelligence, change-impact review, offline flow diagrams, opt-in AI assistance, and structured code review for MuleSoft Mule 4 applications.",
+  "version": "1.1.1",
   "publisher": "niranjanpotter",
   "license": "MIT",
   "icon": "icon.png",
@@ -31,6 +31,7 @@
     "mule4",
     "dataweave",
     "dwl",
+    "raml",
     "linter",
     "security",
     "compliance",
@@ -38,11 +39,12 @@
     "munit"
   ],
   "activationEvents": [
-    "onStartupFinished",
     "onLanguage:xml",
     "onLanguage:dataweave",
-    "workspaceContains:**/*.xml",
-    "workspaceContains:**/*.dwl"
+    "workspaceContains:mule-artifact.json",
+    "workspaceContains:**/src/main/mule/*.xml",
+    "workspaceContains:**/*.dwl",
+    "workspaceContains:**/*.raml"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -94,8 +96,23 @@
         "category": "MuleGuard"
       },
       {
+        "command": "muleguard.reviewChanges",
+        "title": "MuleGuard: Review My Changes (Git Diff & Impact)",
+        "category": "MuleGuard"
+      },
+      {
+        "command": "muleguard.showChangeImpact",
+        "title": "MuleGuard: Show Change Impact Graph",
+        "category": "MuleGuard"
+      },
+      {
         "command": "muleguard.visualizeFlow",
         "title": "MuleGuard: Visualize Mule Flow",
+        "category": "MuleGuard"
+      },
+      {
+        "command": "muleguard.generateFlowDiagram",
+        "title": "MuleGuard: Generate Flow Diagram & Offline HTML Guide",
         "category": "MuleGuard"
       },
       {
@@ -148,6 +165,56 @@
         "command": "muleguard.generateBadge",
         "title": "MuleGuard: Generate Health Score Badge (muleguard-score.svg)",
         "category": "MuleGuard"
+      },
+      {
+        "command": "muleguard.notifySecureProviderSetup",
+        "title": "MuleGuard: Secure Property Provider Setup Guidance",
+        "category": "MuleGuard"
+      },
+      {
+        "command": "muleguard.ai.configureProvider",
+        "title": "MuleGuard AI: Configure Provider & SecretStorage Key",
+        "category": "MuleGuard"
+      },
+      {
+        "command": "muleguard.ai.reviewSelection",
+        "title": "MuleGuard AI: Review Selection (Opt-In)",
+        "category": "MuleGuard"
+      },
+      {
+        "command": "muleguard.ai.explainFinding",
+        "title": "MuleGuard AI: Explain Diagnostic Finding",
+        "category": "MuleGuard"
+      },
+      {
+        "command": "muleguard.ai.explainContext",
+        "title": "MuleGuard AI: Explain DataWeave / XML Block at Cursor",
+        "category": "MuleGuard"
+      },
+      {
+        "command": "muleguard.ai.explainTransformation",
+        "title": "MuleGuard AI: Explain DataWeave Transformation",
+        "category": "MuleGuard"
+      },
+      {
+        "command": "muleguard.ai.proposeFix",
+        "title": "MuleGuard AI: Propose Fix (Preview Only)",
+        "category": "MuleGuard"
+      },
+      {
+        "command": "muleguard.ai.suggestTests",
+        "title": "MuleGuard AI: Suggest Missing MUnit Tests",
+        "category": "MuleGuard"
+      },
+      {
+        "command": "muleguard.ai.summarizeReview",
+        "title": "MuleGuard AI: Summarize Code Review",
+        "category": "MuleGuard"
+      },
+      {
+        "command": "muleguard.reviewRaml",
+        "title": "MuleGuard: Review RAML Contract",
+        "category": "MuleGuard"
       }
     ],
     "menus": {
@@ -156,6 +223,38 @@
           "command": "muleguard.compareDwlAcrossEnvs",
           "when": "view == muleguardFlowExplorer && viewItem == dwl",
           "group": "inline"
+        },
+        {
+          "command": "muleguard.generateFlowDiagram",
+          "when": "view == muleguardFlowExplorer && (viewItem == flow || viewItem == xmlFile || viewItem == app)",
+          "group": "inline"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "muleguard.ai.reviewSelection",
+          "when": "editorHasSelection && (editorLangId == xml || editorLangId == dataweave || editorLangId == dwl)",
+          "group": "muleguard@1"
+        },
+        {
+          "command": "muleguard.ai.explainContext",
+          "when": "editorLangId == xml || editorLangId == dataweave || editorLangId == dwl",
+          "group": "muleguard@2"
+        },
+        {
+          "command": "muleguard.ai.explainFinding",
+          "when": "editorLangId == xml || editorLangId == dataweave || editorLangId == dwl",
+          "group": "muleguard@3"
+        },
+        {
+          "command": "muleguard.generateFlowDiagram",
+          "when": "editorLangId == xml",
+          "group": "muleguard@4"
+        },
+        {
+          "command": "muleguard.reviewRaml",
+          "when": "resourceExtname == .raml",
+          "group": "muleguard@5"
         }
       ]
     },
@@ -178,45 +277,105 @@
     },
     "keybindings": [
       {
-        "command": "muleguard.runCodeReview",
-        "key": "ctrl+shift+m",
-        "mac": "cmd+shift+m"
+        "command": "muleguard.reviewChanges",
+        "key": "ctrl+alt+m c",
+        "mac": "cmd+alt+m c"
+      },
+      {
+        "command": "muleguard.ai.reviewSelection",
+        "key": "ctrl+alt+m w",
+        "mac": "cmd+alt+m w",
+        "when": "editorTextFocus && (editorLangId == dataweave || editorLangId == dwl || editorLangId == xml)"
+      },
+      {
+        "command": "muleguard.ai.explainFinding",
+        "key": "ctrl+alt+m x",
+        "mac": "cmd+alt+m x"
+      },
+      {
+        "command": "muleguard.ai.explainContext",
+        "key": "ctrl+alt+m e",
+        "mac": "cmd+alt+m e",
+        "when": "editorTextFocus && (editorLangId == dataweave || editorLangId == dwl || editorLangId == xml)"
+      },
+      {
+        "command": "muleguard.ai.explainTransformation",
+        "key": "ctrl+alt+m a",
+        "mac": "cmd+alt+m a",
+        "when": "editorTextFocus && (editorLangId == dataweave || editorLangId == dwl || editorLangId == xml)"
+      },
+      {
+        "command": "muleguard.ai.proposeFix",
+        "key": "ctrl+alt+m f",
+        "mac": "cmd+alt+m f",
+        "when": "editorTextFocus"
       },
       {
         "command": "muleguard.scanWorkspace",
-        "key": "ctrl+shift+g",
-        "mac": "cmd+shift+g"
+        "key": "ctrl+alt+m s",
+        "mac": "cmd+alt+m s"
+      },
+      {
+        "command": "muleguard.runCodeReview",
+        "key": "ctrl+alt+m r",
+        "mac": "cmd+alt+m r"
       },
       {
         "command": "muleguard.visualizeFlow",
-        "key": "ctrl+shift+v",
-        "mac": "cmd+shift+v",
-        "when": "editorLangId == xml"
+        "key": "ctrl+alt+m v",
+        "mac": "cmd+alt+m v",
+        "when": "editorTextFocus && editorLangId == xml"
+      },
+      {
+        "command": "muleguard.generateFlowDiagram",
+        "key": "ctrl+alt+m g",
+        "mac": "cmd+alt+m g"
+      },
+      {
+        "command": "muleguard.generateFlowDocs",
+        "key": "ctrl+alt+m d",
+        "mac": "cmd+alt+m d"
+      },
+      {
+        "command": "muleguard.showChangeImpact",
+        "key": "ctrl+alt+m i",
+        "mac": "cmd+alt+m i"
+      },
+      {
+        "command": "muleguard.reviewRaml",
+        "key": "ctrl+alt+m l",
+        "mac": "cmd+alt+m l"
       }
     ],
     "walkthroughs": [
       {
         "id": "muleguard.welcome",
         "title": "Welcome to MuleGuard",
-        "description": "Start building secure, high-performance MuleSoft APIs with real-time linting, connector hovers, and full code review.",
+        "description": "Start building secure, high-performance MuleSoft APIs with real-time linting, connector hovers, change-impact review, and offline flow diagrams.",
         "steps": [
           {
             "id": "muleguard.step1",
             "title": "Real-time Linting & Quality Guardrails",
             "description": "Open any Mule XML or DataWeave file. MuleGuard immediately displays inline squiggles for hardcoded credentials, missing error handlers, log levels, and performance antipatterns.",
-            "media": { "markdown": "README.md" }
+            "media": {
+              "markdown": "README.md"
+            }
           },
           {
             "id": "muleguard.step2",
             "title": "Connector Intelligence & Hover Tooltips",
             "description": "Hover over any Mule connector (<http:request>, <db:select>, <ee:transform>) to see human-readable explanations, runtime execution models, and Anypoint doc links.",
-            "media": { "markdown": "README.md" }
+            "media": {
+              "markdown": "README.md"
+            }
           },
           {
             "id": "muleguard.step3",
-            "title": "Run 7-Step Code Review",
-            "description": "Press `Ctrl+Shift+M` or open Command Palette and run `MuleGuard: Run 7-Step Code Review Audit` to generate an enterprise `code-review-report.md` covering all 45 checklist rules.",
-            "media": { "markdown": "README.md" }
+            "title": "Review Changes, Run Audit, or Generate Diagrams",
+            "description": "Press `Ctrl+Alt+M C` (`Cmd+Alt+M C` on macOS) to review Git changes, `Ctrl+Alt+M R` to run the full code review, or `Ctrl+Alt+M G` to generate an interactive offline Flow Diagram HTML guide.",
+            "media": {
+              "markdown": "README.md"
+            }
           }
         ]
       }
@@ -236,27 +395,51 @@
         },
         "muleguard.exclude": {
           "type": "array",
-          "items": { "type": "string" },
-          "default": ["**/src/test/**", "**/target/**", "**/.mule/**", "**/.tooling-project/**", "**/node_modules/**", "**/out/**", "**/dist/**", "**/.git/**"],
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "**/src/test/**",
+            "**/target/**",
+            "**/.mule/**",
+            "**/.tooling-project/**",
+            "**/node_modules/**",
+            "**/out/**",
+            "**/dist/**",
+            "**/.git/**"
+          ],
           "description": "Glob patterns excluded from MuleGuard workspace scanning."
         },
         "muleguard.secretProviders": {
           "type": "array",
-          "items": { "type": "string" },
-          "default": ["secure::", "aws-secrets::", "aws-s3::"],
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "secure::",
+            "aws-secrets::",
+            "aws-s3::"
+          ],
           "description": "Known-safe property provider prefixes recognized by secret scanning rules."
         },
         "muleguard.naming.ignorePatterns": {
           "type": "array",
-          "items": { "type": "string" },
-          "default": ["^(get|post|put|patch|delete|head|options):\\\\", "-main$"],
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "^(get|post|put|patch|delete|head|options):\\\\",
+            "-main$"
+          ],
           "description": "Regex patterns ignored by BP-01 flow naming checks (e.g. APIkit routes)."
         },
         "muleguard.logging.acceptedFlows": {
           "type": "array",
-          "items": { "type": "string" },
-          "default": ["mule-logging-utilFlow", "*-logger", "*logging*"],
-          "description": "Flow-ref name patterns accepted as satisfying MG003 start-of-flow logging."
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Flow-ref names or glob patterns explicitly configured by your team as satisfying MG003 start-of-flow logging."
         },
         "muleguard.dataweave.nullSafety.minDepth": {
           "type": "number",
@@ -270,8 +453,23 @@
         },
         "muleguard.environments": {
           "type": "array",
-          "items": { "type": "string" },
-          "default": ["dev", "development", "test", "qa", "sit", "uat", "tlb", "sandbox", "stage", "staging", "prod", "production", "local"],
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "dev",
+            "development",
+            "test",
+            "qa",
+            "sit",
+            "uat",
+            "sandbox",
+            "stage",
+            "staging",
+            "prod",
+            "production",
+            "local"
+          ],
           "description": "Environment folder and config name segments used for grouping and sorting."
         },
         "muleguard.referenceEnvironment": {
@@ -288,6 +486,88 @@
           "type": "boolean",
           "default": true,
           "description": "Filter out findings recorded in .muleguard-baseline.json when present."
+        },
+        "muleguard.mavenRepository": {
+          "type": "string",
+          "default": "",
+          "description": "Optional custom Maven local repository directory (defaults to ~/.m2/repository) for inspecting packaged Mule dependencies."
+        },
+        "muleguard.externalSymbols": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "flow",
+                  "error-handler"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ]
+          },
+          "default": [],
+          "description": "Explicitly declared external Mule flows or global error handlers provided by shared organizational libraries."
+        },
+        "muleguard.munitCoverageReport": {
+          "type": "string",
+          "default": "",
+          "description": "Optional relative or absolute path to an MUnit XML/JSON coverage summary report."
+        },
+        "muleguard.attributionLink": {
+          "type": "boolean",
+          "default": false,
+          "description": "Include subtle author attribution footer in generated HTML reports when enabled."
+        },
+        "muleguard.ai.enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Opt-in toggle for MuleGuard AI review and DataWeave explanation commands (never sends code automatically)."
+        },
+        "muleguard.ai.provider": {
+          "type": "string",
+          "enum": [
+            "openai-compatible",
+            "ollama",
+            "custom"
+          ],
+          "default": "openai-compatible",
+          "description": "AI completion endpoint protocol."
+        },
+        "muleguard.ai.endpointUrl": {
+          "type": "string",
+          "default": "https://api.openai.com/v1/chat/completions",
+          "description": "AI endpoint URL (for example OpenAI-compatible API or local Ollama http://localhost:11434/api/chat)."
+        },
+        "muleguard.ai.model": {
+          "type": "string",
+          "default": "gpt-4o-mini",
+          "description": "Model name sent to the configured AI provider."
+        },
+        "muleguard.ai.maxContextChars": {
+          "type": "number",
+          "default": 12000,
+          "description": "Maximum redacted snippet character budget per AI request."
+        },
+        "muleguard.ai.maxOutputTokens": {
+          "type": "number",
+          "default": 1200,
+          "description": "Maximum completion tokens requested from the AI provider."
+        },
+        "muleguard.ai.timeoutMs": {
+          "type": "number",
+          "default": 30000,
+          "description": "Timeout in milliseconds for AI completion HTTP requests."
         }
       }
     }
@@ -301,5 +581,8 @@
     "@types/node": "^20.11.0",
     "@types/vscode": "^1.85.0",
     "typescript": "^5.7.0"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
   }
 }

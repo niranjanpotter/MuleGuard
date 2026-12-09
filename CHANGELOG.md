@@ -5,6 +5,40 @@ All notable changes to **MuleGuard** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Added
+- **RAML 1.0 Contract Review (`src/raml/`, `muleguard.reviewRaml`, `Ctrl+Alt+M, L` / `Cmd+Alt+M, L`):**
+  - Standalone RAML-only workspace support (no `pom.xml` or `src/main/mule` required) plus Mule API projects.
+  - Real YAML 1.2 AST parser (`yaml`) with `!include` tag resolution, `uses:` library namespaces, `exchange_modules/` package-root support, duplicate-key detection, bounded file/depth/byte limits, canonical symlink/junction boundary guards, and recursive DataType safety.
+  - Added deterministic rules `RAML-001` through `RAML-010` to `src/ruleRegistry.ts` and `docs/RULES.md`, including semantic contract diffing (`RAML-008` request-breaking, `RAML-009` response-breaking, `not-comparable` on missing dependencies), secret redaction in examples/reports/SARIF, and optional APIkit media-type route alignment (`RAML-010`).
+
+### Fixed
+- **Secret Redaction Across JSON, YAML, Properties & AI Payloads (`V120-01`):** Extended `redactSecretText` (`src/types.ts`) and Maven `ReportGenerator.redactSecrets` to redact quoted JSON/DWL keys, unquoted YAML keys, and properties assignments while preserving `${...}`, `#[...]`, and `![...]` expressions. Assembled and redacted full AI prompts before preview (`aiReviewService.ts`).
+- **MCP Canonical Path & Junction Guard (`V120-02`):** Canonicalized `allowedRoots` and candidate paths via `fs.realpathSync` in `src/mcpServer.ts` so symlinks and Windows directory junctions cannot escape workspace boundaries.
+- **AI Fix Preview Stale-Edit Protection & Full Diff (`V120-03`):** Captured `initialVersion` and `initialRangeText` before AI dispatch in `proposeAiFixWithPreview`, opened a full `vscode.diff` before confirmation, and aborted cleanly if the document changed concurrently.
+- **Change-Review 1-to-1 Occurrence Matching & Base/Target Isolation (`V120-04`, `V120-05`, `V120-06`, `V120-10`):** Replaced set membership with 1-to-1 consumed base finding matching, built separate `baseAppIndex` and `targetAppIndex` snapshots from git refs/staged index/working tree, expanded review scope to unchanged callers when shared flows or error handlers are deleted/modified, and exposed the comparison mode picker on `muleguard.reviewChanges` and `muleguard.showChangeImpact`.
+- **Recursive XML Branch Graph for `<choice>` & `<scatter-gather>` (`V120-07`, `V120-13`):** Replaced flat tag scanning with balanced recursive XML scope walking in `src/flowDiagramGenerator.ts` so conditional and parallel branches never chain serially, and added environment selection plus honest application-scoped / unresolved-external labeling.
+- **Imported Dependency Error-Handler Checklist & Strict `<import>` Visibility (`V120-08`, `V120-14`):** Wired `buildIndexForRoots` into `codeReviewEngine.ts` so checklist rows 24 & 25 honor imported dependency error handlers, and restricted `dependencyResolver.ts` so dependency JAR XML is only exposed when explicitly imported via `<import file="..."/>`.
+- **Maven Zero-Evaluated Score Guard (`V120-09`):** Tracked `evaluatedFileCount` in `RuleEngine.java` and `CheckMojo.java` so `ReportGenerator.calculateQualityScore` returns `-1` (`insufficient` gray badge) when zero files are evaluated.
+- **AI Full Transformation Context & Endpoint-Scoped Credentials (`V120-11`, `V120-12`):** Included same-file DataWeave headers/functions/imports and complete `<ee:transform>` blocks in `explainTransformationWithAi`, scoped `SecretStorage` keys per endpoint URL, validated HTTPS/localhost endpoints, and included prompt version + endpoint + range in AI cache keys.
+- **APIkit Media-Type Route Parsing (`V120-15`):** Added `parseApikitRouteName` across TypeScript (`workspaceIndex.ts`, `diagnostics.ts`) and Java (`WorkspaceIndex.java`) to support both `method:\path:config` and `method:\path:media\type:config` route flows.
+
+## [1.2.0] - 2026-12-01
+### Security & Trust Fixes
+- **Honest Checklist & Scoring (`codeReviewEngine.ts`, `executiveReview.ts`, `badgeGenerator.ts`):** Unimplemented checklist rows now report `NOT_EVALUATED`, inapplicable checks report `NOT_APPLICABLE`, and scoring excludes both (`insufficient` gray badge when zero rules evaluated). Removed `"Production Ready"` overclaims, escaped all HTML values, and set `enableScripts: false` + strict CSP on Executive Dashboard.
+- **Safe Quick Fix & Batch Fix Preview (`fixProvider.ts`, `extension.ts`):** Derived unique connector-scoped secret keys (`deriveConnectorSecretKey`) to prevent collisions, removed silent plaintext secret YAML writes, validated YAML structure (`validateYamlStructure`) before edits, preserved `![...]` encrypted values, enforced preview + confirmation on single/multi-file Fix All with version-mismatch abort, and excluded heuristic `MG006`/`MG008` rewrites from blind batch Fix All.
+- **Secret Redaction (`tooling.ts`, `types.ts`, Maven `ReportGenerator.java`):** Masked credential literals/tokens/keys across secret scan reports, executive reports, review exports, AI prompts, and MCP tool responses.
+
+### Added
+- **Application-Isolated Indexing & Offline Custom Dependency Resolution (`workspaceIndex.ts`, `dependencyResolver.ts`):** Isolated multi-app symbol tables per Mule root, inspected local `.m2` dependency JARs safely (25 MB / 2000-entry / 2 MB bounds, path-traversal rejection), added `<import file="..."/>` matching, `muleguard.externalSymbols` contracts, and 6-state provenance (`local`, `dependency`, `declared-external`, `unknown`, `missing`, `ambiguous`).
+- **Honest MUnit & Scope-Aware Error Handler Checks:** Excluded `<munit-tools:mock-when>` from clearing `MG005`, separated `<try>` error handlers from flow-level handlers, detected independent event sources, and fixed caller-cycle handling.
+- **Review My Changes (`reviewChanges.ts`, `Ctrl+Alt+M C`):** Git comparison across Working Tree, Staged Index, Branch Merge-Base, and Non-Git modes with rename-resilient fingerprinting, `pom.xml` dependency deltas, upstream impact graph, Mermaid diagram, and SARIF 2.1.0 export.
+- **On-Demand Flow Diagrams & Offline HTML Guides (`flowDiagramGenerator.ts`, `Ctrl+Alt+M G`):** Pure inline SVG diagrams + 10-section self-contained offline HTML guides supporting Light, Dark, and High-Contrast themes and `private` vs `sharing-redacted` privacy modes.
+- **Opt-In AI Review & DataWeave Context Explanation (`src/ai/`):** SecretStorage credentials, redacted request previews, anti-prompt-injection framing, DataWeave cursor context extraction, deterministic finding deduplication, session cache, cancellation, stale markers, and confirmation-gated fix previews.
+- **Read-Only MCP Server (`src/mcpServer.ts`):** Pure Node stdio JSON-RPC 2.0 server exposing 7 read-only workspace-scoped tools (`list_projects`, `list_flows`, `resolve_symbol`, `analyze_file`, `get_finding_evidence`, `compare_environment_keys`, `get_change_impact`).
+- **Shortcut Chords & Migration:** Non-conflicting `Ctrl+Alt+M, <key>` (`Cmd+Alt+M, <key>` on macOS) bindings replacing `Ctrl+Shift+M/G/V`.
+- **Maven Plugin Parity (`muleguard-maven-plugin`):** Aligned `ConfigLoader`, `WorkspaceIndex`, `RuleEngine`, and `ReportGenerator` for single-pass globs, `externalSymbols`, `<munit:execution>` isolation, `<try>` scope awareness, `.yml` config scanning, HTML escaping, strict CSP, and secret redaction.
+
 ## [1.1.0] - 2026-11-28
 ### Fixed
 - **BP-10 Broken Flow-Ref False Positives:** Fixed attribute boundary regex (`(?<![\w:-])name=`) so `doc:name` is never captured as the target, and resolved `<flow-ref>` targets across the entire workspace via `WorkspaceIndex`.

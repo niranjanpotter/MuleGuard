@@ -23,6 +23,12 @@ public class RuleEngine {
     private static final Pattern DW_MEMBER_PATTERN = Pattern.compile("\\b(payload|vars|attributes)((?:\\??\\.[A-Za-z_][\\w$]*|\\[\\d+\\]){2,})");
     private static final Pattern FIXTURE_PATH_PATTERN = Pattern.compile("(?:^|[/\\\\])(?:src[/\\\\]test|sample|samples|fixtures|examples)(?:[/\\\\]|$)", Pattern.CASE_INSENSITIVE);
 
+    private int lastEvaluatedFileCount = 0;
+
+    public int getLastEvaluatedFileCount() {
+        return lastEvaluatedFileCount;
+    }
+
     public List<Finding> scanProject(File baseDir) {
         ConfigLoader config = ConfigLoader.load(baseDir);
 
@@ -32,6 +38,7 @@ public class RuleEngine {
         List<File> configFiles = new ArrayList<File>();
 
         findFiles(baseDir, baseDir, muleXmlFiles, munitXmlFiles, dwlFiles, configFiles);
+        this.lastEvaluatedFileCount = muleXmlFiles.size() + dwlFiles.size() + configFiles.size();
 
         WorkspaceIndex index = WorkspaceIndex.build(muleXmlFiles, munitXmlFiles);
         List<Finding> rawFindings = new ArrayList<Finding>();
@@ -92,7 +99,7 @@ public class RuleEngine {
                     }
                 } else if (lower.endsWith(".dwl")) {
                     dwlFiles.add(file);
-                } else if ((lower.endsWith(".yaml") || lower.endsWith(".properties")) && !path.toLowerCase().contains("/src/test/")) {
+                } else if ((lower.endsWith(".yaml") || lower.endsWith(".yml") || lower.endsWith(".properties")) && !path.toLowerCase().contains("/src/test/")) {
                     configFiles.add(file);
                 }
             }
@@ -120,21 +127,21 @@ public class RuleEngine {
             if (fileFlows != null) {
                 for (FlowInfo flow : fileFlows) {
                     // MG002 / MG002b: Error handler
-                    String ehStatus = index.checkErrorHandling(flow);
+                    String ehStatus = index.checkErrorHandling(flow, config.getExternalErrorHandlers());
                     if (ehStatus.startsWith("UNRESOLVED:")) {
                         String refName = ehStatus.substring("UNRESOLVED:".length());
                         findings.add(new Finding("MG002b", "Unresolved Error Handler Ref", Severity.HIGH, file.getAbsolutePath(), flow.line,
-                            "Flow '" + flow.name + "' references error-handler '" + refName + "' which is not defined in workspace.",
-                            "Define <error-handler name=\"" + refName + "\"> in global.xml."));
+                            "Flow '" + flow.name + "' references error-handler '" + refName + "' which is not defined in workspace or externalSymbols.",
+                            "Define <error-handler name=\"" + refName + "\"> in global.xml or declare it in externalSymbols."));
                     } else if ("MISSING".equals(ehStatus)) {
                         findings.add(new Finding("MG002", "Missing Error Handler", Severity.HIGH, file.getAbsolutePath(), flow.line,
-                            "Flow '" + flow.name + "' does not define an error handler.",
-                            "Add an <error-handler> block or reference a global error handler."));
+                            "Flow '" + flow.name + "' does not define a flow-level error handler.",
+                            "Add a flow-level <error-handler> block or reference a global error handler."));
                     }
 
                     if ("flow".equals(flow.kind)) {
-                        // MG003: Missing start logger (accepts logging plugin flows & skips single-ref APIkit routes)
-                        if (!isSingleFlowRefApikitRoute(flow) && !hasAcceptedLogging(flow.body, config)) {
+                        // MG003: Missing start logger (checks direct logger, logging sub-flow target, or configured logging flows)
+                        if (!isSingleFlowRefApikitRoute(flow) && !hasAcceptedLogging(flow.body, config, index)) {
                             findings.add(new Finding("MG003", "Missing Flow Logger", Severity.MEDIUM, file.getAbsolutePath(), flow.line,
                                 "Flow '" + flow.name + "' should start with a <logger> or accepted logging flow-ref.",
                                 "Add a <logger> processor with correlationId for traceability."));
@@ -184,12 +191,12 @@ public class RuleEngine {
                             "Remove unused flow or add implementation processors."));
                     }
 
-                    // BP-10: Broken flow-ref (workspace-wide)
+                    // BP-10: Broken flow-ref (workspace + externalSymbols)
                     for (String target : flow.flowRefs) {
-                        if (!index.flows.containsKey(target)) {
+                        if (!index.flows.containsKey(target) && !config.hasExternalSymbol("flow", target)) {
                             findings.add(new Finding("BP-10", "Broken Flow-Ref Target", Severity.HIGH, file.getAbsolutePath(), flow.line,
-                                "flow-ref target '" + target + "' is not defined in src/main/mule.",
-                                "Ensure target flow or sub-flow exists in workspace."));
+                                "flow-ref target '" + target + "' is not defined locally or declared in externalSymbols.",
+                                "Ensure target flow/sub-flow exists in workspace or is declared in externalSymbols."));
                         }
                     }
                 }
@@ -498,11 +505,15 @@ public class RuleEngine {
         return count > 0;
     }
 
-    private static boolean hasAcceptedLogging(String body, ConfigLoader config) {
+    private static boolean hasAcceptedLogging(String body, ConfigLoader config, WorkspaceIndex index) {
         if (LOGGER_PATTERN.matcher(body).find()) return true;
         Matcher m = Pattern.compile("<flow-ref\\s+[^>]*?(?<![\\w:-])name\\s*=\\s*[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE).matcher(body);
         while (m.find()) {
-            if (config.matchesAcceptedLoggingFlow(m.group(1).trim())) return true;
+            String target = m.group(1).trim();
+            if (config.matchesAcceptedLoggingFlow(target)) return true;
+            FlowInfo targetFlow = index.flows.get(target);
+            if (targetFlow != null && LOGGER_PATTERN.matcher(targetFlow.body).find()) return true;
+            if (config.hasExternalSymbol("flow", target) && target.toLowerCase().contains("log")) return true;
         }
         return false;
     }

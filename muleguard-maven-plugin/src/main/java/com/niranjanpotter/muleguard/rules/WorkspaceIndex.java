@@ -45,7 +45,7 @@ public class WorkspaceIndex {
     public final List<String> munitRawContents = new ArrayList<String>();
     public final Map<String, Set<String>> callers = new HashMap<String, Set<String>>();
 
-    private static final Pattern APIKIT_ROUTE_PATTERN = Pattern.compile("^(get|post|put|patch|delete|head|options):\\\\", Pattern.CASE_INSENSITIVE);
+    private static final Pattern APIKIT_ROUTE_PATTERN = Pattern.compile("^(get|post|put|patch|delete|head|options):\\\\([^:]+)(?::([^:\\s]+))?:([^:\\s]+)$", Pattern.CASE_INSENSITIVE);
     private static final Pattern FLOW_OPEN_PATTERN = Pattern.compile("<(flow|sub-flow)(?=[\\s>])", Pattern.CASE_INSENSITIVE);
     private static final Pattern NAME_ATTR_PATTERN = Pattern.compile("(?<![\\w:-])name\\s*=\\s*[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE);
     private static final Pattern FLOW_REF_PATTERN = Pattern.compile("<flow-ref\\s+[^>]*?(?<![\\w:-])name\\s*=\\s*[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE);
@@ -113,9 +113,11 @@ public class WorkspaceIndex {
 
             if (name.isEmpty()) continue;
 
-            Matcher ehRefMatch = EH_REF_PATTERN.matcher(body);
+            // Strip <try> blocks before checking flow-level error handler (scope parity with extension)
+            String outsideTry = stripTryBlocks(body);
+            Matcher ehRefMatch = EH_REF_PATTERN.matcher(outsideTry);
             String ehRef = ehRefMatch.find() ? ehRefMatch.group(1).trim() : null;
-            boolean hasInlineEh = Pattern.compile("<error-handler(?=[\\s>])(?![^>]*/>)|<on-error-propagate(?=[\\s/>])|<on-error-continue(?=[\\s/>])", Pattern.CASE_INSENSITIVE).matcher(body).find();
+            boolean hasInlineEh = Pattern.compile("<error-handler(?=[\\s>])(?![^>]*/>)|<on-error-(?:propagate|continue)(?=[\\s/>])", Pattern.CASE_INSENSITIVE).matcher(outsideTry).find();
 
             List<String> refs = new ArrayList<String>();
             Matcher refMatcher = FLOW_REF_PATTERN.matcher(body);
@@ -155,23 +157,22 @@ public class WorkspaceIndex {
 
     private void extractMUnitTargets(String content) {
         String masked = maskXmlComments(content);
-        Matcher m = FLOW_REF_PATTERN.matcher(masked);
-        while (m.find()) {
-            String target = m.group(1).trim();
-            if (!target.isEmpty() && !target.startsWith("#[")) {
-                munitTargets.add(target);
+        // Only inspect <munit:execution> for real test execution; <munit-tools:mock-when> NEVER counts as coverage!
+        Pattern execPattern = Pattern.compile("<munit:execution\\b[^>]*>([\\s\\S]*?)</munit:execution>", Pattern.CASE_INSENSITIVE);
+        Matcher em = execPattern.matcher(masked);
+        while (em.find()) {
+            Matcher m = FLOW_REF_PATTERN.matcher(em.group(1));
+            while (m.find()) {
+                String target = m.group(1).trim();
+                if (!target.isEmpty() && !target.startsWith("#[")) {
+                    munitTargets.add(target);
+                }
             }
         }
+    }
 
-        Pattern mockWhen = Pattern.compile("<munit-tools:mock-when\\b[^>]*processor\\s*=\\s*[\"']flow-ref[\"'][^>]*>([\\s\\S]*?)</munit-tools:mock-when>", Pattern.CASE_INSENSITIVE);
-        Matcher mm = mockWhen.matcher(masked);
-        while (mm.find()) {
-            Pattern withAttr = Pattern.compile("<munit-tools:with-attribute\\b[^>]*attributeName\\s*=\\s*[\"']name[\"'][^>]*whereValue\\s*=\\s*[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE);
-            Matcher wm = withAttr.matcher(mm.group(1));
-            while (wm.find()) {
-                munitTargets.add(wm.group(1).trim());
-            }
-        }
+    private static String stripTryBlocks(String body) {
+        return Pattern.compile("<try\\b[^>]*>[\\s\\S]*?</try>", Pattern.CASE_INSENSITIVE).matcher(body).replaceAll(" ");
     }
 
     public boolean isFlowCoveredByMUnit(String flowName) {
@@ -227,11 +228,16 @@ public class WorkspaceIndex {
     }
 
     public String checkErrorHandling(FlowInfo info) {
+        return checkErrorHandling(info, Collections.<String>emptySet());
+    }
+
+    public String checkErrorHandling(FlowInfo info, Set<String> externalErrorHandlers) {
         if ("sub-flow".equals(info.kind)) {
             return "OK";
         }
         if (info.errorHandlerRef != null) {
-            if (globalErrorHandlers.isEmpty() || globalErrorHandlers.contains(info.errorHandlerRef)) {
+            if (globalErrorHandlers.contains(info.errorHandlerRef)
+                || (externalErrorHandlers != null && externalErrorHandlers.contains(info.errorHandlerRef))) {
                 return "OK";
             }
             return "UNRESOLVED:" + info.errorHandlerRef;
@@ -254,7 +260,7 @@ public class WorkspaceIndex {
     }
 
     private boolean allCallersHandled(String targetName, Set<String> visited) {
-        if (!visited.add(targetName)) return true;
+        if (!visited.add(targetName)) return false;
         Set<String> flowCallers = callers.get(targetName);
         if (flowCallers == null || flowCallers.isEmpty()) return false;
         for (String callerName : flowCallers) {

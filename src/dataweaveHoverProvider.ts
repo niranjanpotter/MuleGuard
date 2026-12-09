@@ -165,7 +165,17 @@ export class DataWeaveHoverProvider implements vscode.HoverProvider {
     }
 
     const word = document.getText(wordRange);
-    return buildDataWeaveHover(word, wordRange);
+    const hover = buildDataWeaveHover(word, wordRange);
+    if (!hover) {
+      return undefined;
+    }
+
+    const aiFooter = new vscode.MarkdownString(
+      '[🤖 Explain with AI](command:muleguard.ai.explainContext "Opt-in AI explanation of this DataWeave context")'
+    );
+    aiFooter.isTrusted = { enabledCommands: ['muleguard.ai.explainContext'] };
+    hover.contents.push(aiFooter);
+    return hover;
   }
 }
 
