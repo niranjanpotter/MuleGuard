@@ -29,7 +29,7 @@ Add MuleGuard to your Mule 4 project's `pom.xml` under `<build><plugins>`:
 <plugin>
     <groupId>io.github.niranjanpotter</groupId>
     <artifactId>muleguard-maven-plugin</artifactId>
-    <version>1.2.0</version>
+    <version>1.1.1</version>
     <executions>
         <execution>
             <goals>
@@ -57,7 +57,7 @@ Generates:
 
 ---
 
-## 🌟 Key Features (v1.2.0)
+## 🌟 Key Features (v1.1.1)
 
 ### 1. 🔍 Honest 27+ Rule Engine & Checklist Review (`MG`, `BP`, `S`)
 - **Security (`MG001`, `S-01`–`S-07`):** Hardcoded passwords/secrets, hardcoded Bearer/API keys, insecure TLS trust stores (`insecure="true"`), deprecated TLS (`TLSv1.0`/`TLSv1.1`), wildcard CORS, HTTP without TLS, `TRACE` loggers, and unencrypted YAML properties. Honors `secure::`, `aws-secrets::`, and `aws-s3::`.
