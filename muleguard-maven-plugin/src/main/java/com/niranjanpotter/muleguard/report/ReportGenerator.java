@@ -140,7 +140,7 @@ public class ReportGenerator {
         StringBuilder sb = new StringBuilder();
         sb.append("{\n")
           .append("  \"tool\": \"MuleGuard Maven Plugin\",\n")
-          .append("  \"version\": \"1.1.1\",\n")
+          .append("  \"version\": \"1.1.2\",\n")
           .append("  \"score\": ").append(score).append(",\n")
           .append("  \"timestamp\": \"").append(new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'").format(new Date())).append("\",\n")
           .append("  \"totalFindings\": ").append(findings.size()).append(",\n")

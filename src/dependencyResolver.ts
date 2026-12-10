@@ -113,19 +113,50 @@ function resolvePropertiesInString(
 }
 
 /**
- * Parses `pom.xml` without executing Maven/repository code: extracts properties, parent,
- * dependencyManagement, and dependencies with classifier metadata.
+ * Parses `pom.xml` without executing Maven/repository code: extracts properties, local parent
+ * inheritance (bounded), dependencyManagement, and dependencies with classifier metadata.
  */
-export function parsePomXml(pomPath: string): PomParseResult {
+export function parsePomXml(pomPath: string, depth = 0): PomParseResult {
   try {
     const raw = fs.readFileSync(pomPath, 'utf8');
     const clean = stripXmlComments(raw);
     const props: Record<string, string> = {};
+    const managedVersions = new Map<string, string>();
 
-    // Parent properties
+    // Parent properties & optional bounded local parent POM inheritance
     const parentBlock = /<parent>([\s\S]*?)<\/parent>/i.exec(clean)?.[1] ?? '';
     const parentVersion = extractXmlTagText(parentBlock, 'version');
     const parentGroup = extractXmlTagText(parentBlock, 'groupId');
+    const parentRelPathRaw = extractXmlTagText(parentBlock, 'relativePath');
+
+    if (depth < 2 && parentBlock && parentRelPathRaw !== '') {
+      const rel = parentRelPathRaw ?? '../pom.xml';
+      const candidateParent = path.resolve(path.dirname(pomPath), rel);
+      const resolvedParent = fs.existsSync(candidateParent) && fs.statSync(candidateParent).isDirectory()
+        ? path.join(candidateParent, 'pom.xml')
+        : candidateParent;
+      if (fs.existsSync(resolvedParent) && fs.statSync(resolvedParent).isFile()) {
+        const parentPom = parsePomXml(resolvedParent, depth + 1);
+        Object.assign(props, parentPom.properties);
+        if (parentPom.version) props['project.parent.version'] = parentPom.version;
+        if (parentPom.groupId) props['project.parent.groupId'] = parentPom.groupId;
+        // Inherit parent dependencyManagement if parsed
+        try {
+          const parentClean = stripXmlComments(fs.readFileSync(resolvedParent, 'utf8'));
+          const pDmBlock = /<dependencyManagement>([\s\S]*?)<\/dependencyManagement>/i.exec(parentClean)?.[1] ?? '';
+          for (const dmMatch of pDmBlock.matchAll(/<dependency>([\s\S]*?)<\/dependency>/gi)) {
+            const g = resolvePropertiesInString(extractXmlTagText(dmMatch[1], 'groupId'), props).value;
+            const a = resolvePropertiesInString(extractXmlTagText(dmMatch[1], 'artifactId'), props).value;
+            const v = extractXmlTagText(dmMatch[1], 'version') ?? '';
+            if (g && a && v) {
+              managedVersions.set(`${g}:${a}`, v);
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
 
     const rootWithoutSubSections = clean
       .replace(/<parent>[\s\S]*?<\/parent>/gi, '')
@@ -148,12 +179,11 @@ export function parsePomXml(pomPath: string): PomParseResult {
       props[pm[1].trim()] = pm[2].trim();
     }
 
-    // Collect dependencyManagement managed versions
-    const managedVersions = new Map<string, string>();
+    // Collect dependencyManagement managed versions (child overrides parent)
     const dmBlock = /<dependencyManagement>([\s\S]*?)<\/dependencyManagement>/i.exec(clean)?.[1] ?? '';
     for (const dmMatch of dmBlock.matchAll(/<dependency>([\s\S]*?)<\/dependency>/gi)) {
-      const g = extractXmlTagText(dmMatch[1], 'groupId') ?? '';
-      const a = extractXmlTagText(dmMatch[1], 'artifactId') ?? '';
+      const g = resolvePropertiesInString(extractXmlTagText(dmMatch[1], 'groupId'), props).value;
+      const a = resolvePropertiesInString(extractXmlTagText(dmMatch[1], 'artifactId'), props).value;
       const v = extractXmlTagText(dmMatch[1], 'version') ?? '';
       if (g && a && v) {
         managedVersions.set(`${g}:${a}`, v);
@@ -167,8 +197,10 @@ export function parsePomXml(pomPath: string): PomParseResult {
     const dependencies: PomDependency[] = [];
     for (const depMatch of mainDepsBlock.matchAll(/<dependency>([\s\S]*?)<\/dependency>/gi)) {
       const block = depMatch[1];
-      const depGroup = extractXmlTagText(block, 'groupId') ?? '';
-      const depArt = extractXmlTagText(block, 'artifactId') ?? '';
+      const depGroupRes = resolvePropertiesInString(extractXmlTagText(block, 'groupId'), props);
+      const depArtRes = resolvePropertiesInString(extractXmlTagText(block, 'artifactId'), props);
+      const depGroup = depGroupRes.value;
+      const depArt = depArtRes.value;
       if (!depGroup || !depArt) continue;
 
       const rawVer =

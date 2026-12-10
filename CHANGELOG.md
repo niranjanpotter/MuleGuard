@@ -5,6 +5,12 @@ All notable changes to **MuleGuard** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.2] - 2026-12-10
+### Added & Fixed
+- **Anypoint Code Builder (ACB) Language Modes & RAML `als` Support:** Added `mule-xml` and `data-weave` alongside `xml`, `dataweave`, and `dwl` across `activationEvents`, snippets, `editor/context` menus, `keybindings`, hover selectors, diagnostics, CodeActions, and AI context extraction. Scoped `muleguard.reviewRaml` context menu for `raml` and `.raml` files under `als`.
+- **AI Connection Test & Dedicated `explainSelection`:** Added `muleguard.ai.testConnection` (fixed synthetic prompt with zero project source, secret-redacted 401/403/404/timeout/Ollama error messages), fixed `configureAiProvider` SecretStorage writes to bind per provider & endpoint, and added `muleguard.ai.explainSelection` separate from `explainContext` and `explainTransformation`.
+- **Effective-POM Local Parent Inheritance:** Extended `parsePomXml` (`dependencyResolver.ts`) to inherit `<properties>` and `<dependencyManagement>` from bounded local `<parent><relativePath>` POMs and resolve `${...}` in `<groupId>` and `<artifactId>`.
+
 ## [1.1.1] - 2026-12-09
 ### Added
 - **RAML 1.0 Contract Review (`src/raml/`, `muleguard.reviewRaml`, `Ctrl+Alt+M, L` / `Cmd+Alt+M, L`):**

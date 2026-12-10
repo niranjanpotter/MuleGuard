@@ -171,7 +171,7 @@ export function buildRamlSarifJson(contract: RamlContractModel, findings: RamlFi
         tool: {
           driver: {
             name: 'MuleGuard RAML Contract Review',
-            version: '1.1.1',
+            version: '1.1.2',
             informationUri: 'https://github.com/niranjanpotter/MuleGuard',
           },
         },

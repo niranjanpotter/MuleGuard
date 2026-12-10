@@ -124,8 +124,8 @@ export function extractFullTransformationContext(
 ): ExtractedCodeContext {
   const fullText = document.getText();
   const ext = path.extname(document.fileName).toLowerCase();
-  const isDwl = document.languageId === 'dataweave' || document.languageId === 'dwl' || ext === '.dwl';
-  const isXml = document.languageId === 'xml' || ext === '.xml';
+  const isDwl = document.languageId === 'dataweave' || document.languageId === 'data-weave' || document.languageId === 'dwl' || ext === '.dwl';
+  const isXml = document.languageId === 'xml' || document.languageId === 'mule-xml' || ext === '.xml';
 
   if (isDwl) {
     const lastLineIdx = Math.max(0, document.lineCount - 1);
@@ -211,8 +211,8 @@ export function extractDataWeaveContextAtCursor(
 
   const fullText = document.getText();
   const ext = path.extname(document.fileName).toLowerCase();
-  const isDwl = document.languageId === 'dataweave' || document.languageId === 'dwl' || ext === '.dwl';
-  const isXml = document.languageId === 'xml' || ext === '.xml';
+  const isDwl = document.languageId === 'dataweave' || document.languageId === 'data-weave' || document.languageId === 'dwl' || ext === '.dwl';
+  const isXml = document.languageId === 'xml' || document.languageId === 'mule-xml' || ext === '.xml';
 
   if (isXml) {
     const cursorOffset = document.offsetAt(position);
@@ -846,13 +846,18 @@ export async function configureAiProvider(secrets: vscode.SecretStorage): Promis
       },
       {
         label: '$(key) Store API Key in SecretStorage',
-        description: 'Encrypted OS keychain storage via VS Code SecretStorage',
+        description: 'Encrypted OS keychain storage scoped per provider & endpoint',
         action: 'setKey',
       },
       {
         label: '$(trash) Clear Stored API Key',
         description: 'Remove API key from SecretStorage',
         action: 'clearKey',
+      },
+      {
+        label: '$(beaker) Test AI Connection (Synthetic Prompt)',
+        description: 'Send a fixed non-project synthetic health-check prompt',
+        action: 'testConnection',
       },
     ],
     { placeHolder: 'Configure MuleGuard AI Assistance (Opt-In)' }
@@ -888,17 +893,72 @@ export async function configureAiProvider(secrets: vscode.SecretStorage): Promis
     }
   } else if (choice.action === 'setKey') {
     const key = await vscode.window.showInputBox({
-      prompt: 'Enter AI provider API key (stored in SecretStorage, never settings.json)',
+      prompt: 'Enter AI provider API key (stored per endpoint in SecretStorage, never settings.json)',
       password: true,
       ignoreFocusOut: true,
     });
     if (key) {
-      await storeAiApiKey(secrets, key);
-      vscode.window.showInformationMessage('MuleGuard AI API key stored securely.');
+      await storeAiApiKey(secrets, key, current);
+      vscode.window.showInformationMessage(`MuleGuard AI API key stored securely for ${current.providerType} (${current.endpointUrl}).`);
     }
   } else if (choice.action === 'clearKey') {
-    await clearStoredAiApiKey(secrets);
-    vscode.window.showInformationMessage('MuleGuard AI API key removed from SecretStorage.');
+    await clearStoredAiApiKey(secrets, current);
+    vscode.window.showInformationMessage(`MuleGuard AI API key removed from SecretStorage for ${current.endpointUrl}.`);
+  } else if (choice.action === 'testConnection') {
+    const res = await testAiConnection(secrets);
+    if (res.ok) {
+      vscode.window.showInformationMessage(res.message);
+    } else {
+      vscode.window.showErrorMessage(res.message);
+    }
+  }
+}
+
+/**
+ * Tests the configured AI provider with a fixed synthetic prompt containing zero project source.
+ */
+export async function testAiConnection(
+  secrets: vscode.SecretStorage,
+  options: AiServiceOptions = {}
+): Promise<{ ok: boolean; model?: string; message: string }> {
+  const config = getAiConfig();
+  const endpointErr = validateAiEndpointUrl(config.endpointUrl, config.providerType);
+  if (endpointErr) {
+    return { ok: false, message: `MuleGuard AI connection test blocked: ${endpointErr}` };
+  }
+
+  let apiKey = options.apiKeyOverride;
+  if (!apiKey) {
+    apiKey = await getStoredAiApiKey(secrets, config);
+  }
+  if (!apiKey && config.providerType !== 'ollama') {
+    return {
+      ok: false,
+      message: `No API key stored in VS Code SecretStorage for ${config.providerType} (${config.endpointUrl}).`,
+    };
+  }
+
+  const transport = options.transport ?? defaultHttpAiTransport;
+  try {
+    const resp = await transport({
+      systemPrompt: 'You are a connectivity health-check responder. Reply concisely.',
+      userPrompt: 'Synthetic MuleGuard connection test (no project code): reply with OK.',
+      config,
+      apiKey,
+      cancellationToken: options.cancellationToken,
+    });
+    return {
+      ok: true,
+      model: resp.model,
+      message: `MuleGuard AI connection succeeded: ${config.providerType} (${resp.model}) at ${config.endpointUrl}.`,
+    };
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
+    const safe = redactSecretText(apiKey ? raw.split(apiKey).join('[REDACTED]') : raw);
+    return {
+      ok: false,
+      message: `MuleGuard AI connection test failed: ${safe}`,
+    };
   }
 }
 
@@ -944,6 +1004,48 @@ export async function explainFindingWithAi(
   });
 }
 
+export async function explainSelectionWithAi(
+  document: vscode.TextDocument,
+  selection: vscode.Selection,
+  options: AiServiceOptions = {}
+): Promise<AiStructuredResponse | null> {
+  if (selection.isEmpty) {
+    vscode.window.showInformationMessage('Select a Mule XML or DataWeave snippet before running AI Explain Selection.');
+    return null;
+  }
+
+  const text = document.getText(selection);
+  const fullText = document.getText();
+  const isDwl =
+    document.languageId === 'dataweave' ||
+    document.languageId === 'data-weave' ||
+    document.languageId === 'dwl' ||
+    document.fileName.toLowerCase().endsWith('.dwl');
+  const dwlMeta = isDwl ? extractDwlHeaderAndImports(fullText) : { headerText: '', unresolvedImports: [] };
+  const snippetWithDefs =
+    dwlMeta.headerText && !text.includes(dwlMeta.headerText)
+      ? `// Same-file declarations:\n${dwlMeta.headerText}\n---\n// Selected snippet:\n${text}`
+      : text;
+
+  return executeSanitizedAiAction({
+    actionKind: 'Explain Selection',
+    title: `${path.basename(document.fileName)}:${selection.start.line + 1}`,
+    filePath: document.uri.fsPath,
+    startLine: selection.start.line + 1,
+    endLine: selection.end.line + 1,
+    rawSnippet: snippetWithDefs,
+    verifiedFacts: [
+      `Action: Explain Selection`,
+      `Selected span: lines ${selection.start.line + 1}-${selection.end.line + 1}`,
+    ],
+    unresolvedDependencies: dwlMeta.unresolvedImports,
+    taskInstruction:
+      'Explain clearly what this selected Mule XML or DataWeave snippet does, its inputs/outputs, assumptions, and potential edge cases.',
+    scopeUri: document.uri,
+    options,
+  });
+}
+
 export async function reviewSelectionWithAi(
   document: vscode.TextDocument,
   selection: vscode.Selection,
@@ -956,7 +1058,7 @@ export async function reviewSelectionWithAi(
 
   const text = document.getText(selection);
   const fullText = document.getText();
-  const isDwl = document.languageId === 'dataweave' || document.languageId === 'dwl' || document.fileName.toLowerCase().endsWith('.dwl');
+  const isDwl = document.languageId === 'dataweave' || document.languageId === 'data-weave' || document.languageId === 'dwl' || document.fileName.toLowerCase().endsWith('.dwl');
   const dwlMeta = isDwl ? extractDwlHeaderAndImports(fullText) : { headerText: '', unresolvedImports: [] };
   const snippetWithDefs =
     dwlMeta.headerText && !text.includes(dwlMeta.headerText)

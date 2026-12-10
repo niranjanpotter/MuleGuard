@@ -29,7 +29,7 @@ Add MuleGuard to your Mule 4 project's `pom.xml` under `<build><plugins>`:
 <plugin>
     <groupId>io.github.niranjanpotter</groupId>
     <artifactId>muleguard-maven-plugin</artifactId>
-    <version>1.1.1</version>
+    <version>1.1.2</version>
     <executions>
         <execution>
             <goals>
@@ -57,7 +57,7 @@ Generates:
 
 ---
 
-## 🌟 Key Features (v1.1.1)
+## 🌟 Key Features (v1.1.2)
 
 ### 1. 🔍 Honest 27+ Rule Engine & Checklist Review (`MG`, `BP`, `S`)
 - **Security (`MG001`, `S-01`–`S-07`):** Hardcoded passwords/secrets, hardcoded Bearer/API keys, insecure TLS trust stores (`insecure="true"`), deprecated TLS (`TLSv1.0`/`TLSv1.1`), wildcard CORS, HTTP without TLS, `TRACE` loggers, and unencrypted YAML properties. Honors `secure::`, `aws-secrets::`, and `aws-s3::`.
@@ -84,8 +84,8 @@ Generates:
 - **22 `mg-` Mule XML snippets** and **8 DataWeave snippets**.
 
 ### 5. 🤖 Opt-In AI Review & DataWeave Context Explanation
-- **Off by default (`muleguard.ai.enabled: false`)**. Supports OpenAI-compatible endpoints, local Ollama, or custom URLs with API keys encrypted in VS Code **SecretStorage** (never `settings.json`).
-- Automatically redacts credentials/tokens before transmission, enforces explicit request preview confirmation, wraps repository code in anti-prompt-injection delimiters, deduplicates against deterministic rules, caches responses cleanly, and requires explicit diff confirmation before applying any proposed fix (`muleguard.ai.proposeFix`).
+- **Off by default (`muleguard.ai.enabled: false`)**. Supports OpenAI-compatible endpoints, local Ollama, or custom URLs with API keys encrypted per provider & endpoint in VS Code **SecretStorage** (never `settings.json`).
+- Includes **`MuleGuard AI: Test Connection (Synthetic Prompt)`** (verifies auth, model, timeout, and connectivity with zero project code), separate **`Explain Selection`** / **`Explain Context At Cursor`** / **`Explain DataWeave Transformation`** / **`Review Selection`** actions, redacted request previews, anti-prompt-injection delimiters, deterministic deduplication, session caching, and diff-confirmed fix proposals with stale-edit abort.
 
 ### 6. 🔌 Read-Only MCP Server (`out/mcpServer.js`)
 - Pure Node stdio JSON-RPC 2.0 read-only Model Context Protocol server restricted to canonicalized workspace roots (blocking symlinks and Windows junctions outside allowed roots) with mandatory secret redaction:
@@ -104,7 +104,7 @@ node out/mcpServer.js /path/to/mule-workspace
 
 ## ⌨️ Keyboard Shortcuts
 
-MuleGuard standardizes on non-conflicting chord shortcuts (`Ctrl+Alt+M` on Windows/Linux, `Cmd+Alt+M` on macOS):
+MuleGuard standardizes on non-conflicting chord shortcuts (`Ctrl+Alt+M` on Windows/Linux, `Cmd+Alt+M` on macOS) and supports both VS Code (`xml`, `dataweave`, `dwl`) and Anypoint Code Builder (`mule-xml`, `data-weave`, `als` for `.raml`) language modes:
 
 | Windows / Linux | macOS | Command |
 | :--- | :--- | :--- |

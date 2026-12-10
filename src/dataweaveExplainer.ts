@@ -3,7 +3,13 @@ import * as vscode from 'vscode';
 
 export async function explainDataWeaveFile(document?: vscode.TextDocument): Promise<void> {
   const targetDoc = document || vscode.window.activeTextEditor?.document;
-  if (!targetDoc || (!targetDoc.fileName.endsWith('.dwl') && targetDoc.languageId !== 'dataweave')) {
+  if (
+    !targetDoc ||
+    (!targetDoc.fileName.toLowerCase().endsWith('.dwl') &&
+      targetDoc.languageId !== 'dataweave' &&
+      targetDoc.languageId !== 'data-weave' &&
+      targetDoc.languageId !== 'dwl')
+  ) {
     void vscode.window.showInformationMessage('MuleGuard: Please open a DataWeave (.dwl) file to generate a logic summary.');
     return;
   }

@@ -2,7 +2,7 @@
   "name": "muleguard",
   "displayName": "MuleGuard -- MuleSoft Code Review",
   "description": "Real-time linting, security scanning, connector & DataWeave hover intelligence, change-impact review, offline flow diagrams, opt-in AI assistance, and structured code review for MuleSoft Mule 4 applications.",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "publisher": "niranjanpotter",
   "license": "MIT",
   "icon": "icon.png",
@@ -40,7 +40,11 @@
   ],
   "activationEvents": [
     "onLanguage:xml",
+    "onLanguage:mule-xml",
     "onLanguage:dataweave",
+    "onLanguage:data-weave",
+    "onLanguage:dwl",
+    "onLanguage:raml",
     "workspaceContains:mule-artifact.json",
     "workspaceContains:**/src/main/mule/*.xml",
     "workspaceContains:**/*.dwl",
@@ -75,7 +79,19 @@
         "path": "./snippets/mule-xml.json"
       },
       {
+        "language": "mule-xml",
+        "path": "./snippets/mule-xml.json"
+      },
+      {
         "language": "dataweave",
+        "path": "./snippets/dataweave.json"
+      },
+      {
+        "language": "data-weave",
+        "path": "./snippets/dataweave.json"
+      },
+      {
+        "language": "dwl",
         "path": "./snippets/dataweave.json"
       }
     ],
@@ -177,8 +193,18 @@
         "category": "MuleGuard"
       },
       {
+        "command": "muleguard.ai.testConnection",
+        "title": "MuleGuard AI: Test Connection (Synthetic Prompt)",
+        "category": "MuleGuard"
+      },
+      {
         "command": "muleguard.ai.reviewSelection",
         "title": "MuleGuard AI: Review Selection (Opt-In)",
+        "category": "MuleGuard"
+      },
+      {
+        "command": "muleguard.ai.explainSelection",
+        "title": "MuleGuard AI: Explain Selection",
         "category": "MuleGuard"
       },
       {
@@ -233,28 +259,33 @@
       "editor/context": [
         {
           "command": "muleguard.ai.reviewSelection",
-          "when": "editorHasSelection && (editorLangId == xml || editorLangId == dataweave || editorLangId == dwl)",
+          "when": "editorHasSelection && (editorLangId == xml || editorLangId == mule-xml || editorLangId == dataweave || editorLangId == data-weave || editorLangId == dwl)",
           "group": "muleguard@1"
         },
         {
-          "command": "muleguard.ai.explainContext",
-          "when": "editorLangId == xml || editorLangId == dataweave || editorLangId == dwl",
+          "command": "muleguard.ai.explainSelection",
+          "when": "editorHasSelection && (editorLangId == xml || editorLangId == mule-xml || editorLangId == dataweave || editorLangId == data-weave || editorLangId == dwl)",
           "group": "muleguard@2"
         },
         {
-          "command": "muleguard.ai.explainFinding",
-          "when": "editorLangId == xml || editorLangId == dataweave || editorLangId == dwl",
+          "command": "muleguard.ai.explainContext",
+          "when": "editorLangId == xml || editorLangId == mule-xml || editorLangId == dataweave || editorLangId == data-weave || editorLangId == dwl",
           "group": "muleguard@3"
         },
         {
-          "command": "muleguard.generateFlowDiagram",
-          "when": "editorLangId == xml",
+          "command": "muleguard.ai.explainFinding",
+          "when": "editorLangId == xml || editorLangId == mule-xml || editorLangId == dataweave || editorLangId == data-weave || editorLangId == dwl",
           "group": "muleguard@4"
         },
         {
-          "command": "muleguard.reviewRaml",
-          "when": "resourceExtname == .raml",
+          "command": "muleguard.generateFlowDiagram",
+          "when": "editorLangId == xml || editorLangId == mule-xml",
           "group": "muleguard@5"
+        },
+        {
+          "command": "muleguard.reviewRaml",
+          "when": "resourceExtname == .raml || editorLangId == raml || (editorLangId == als && resourceExtname == .raml)",
+          "group": "muleguard@6"
         }
       ]
     },
@@ -285,7 +316,7 @@
         "command": "muleguard.ai.reviewSelection",
         "key": "ctrl+alt+m w",
         "mac": "cmd+alt+m w",
-        "when": "editorTextFocus && (editorLangId == dataweave || editorLangId == dwl || editorLangId == xml)"
+        "when": "editorTextFocus && (editorLangId == xml || editorLangId == mule-xml || editorLangId == dataweave || editorLangId == data-weave || editorLangId == dwl)"
       },
       {
         "command": "muleguard.ai.explainFinding",
@@ -296,13 +327,13 @@
         "command": "muleguard.ai.explainContext",
         "key": "ctrl+alt+m e",
         "mac": "cmd+alt+m e",
-        "when": "editorTextFocus && (editorLangId == dataweave || editorLangId == dwl || editorLangId == xml)"
+        "when": "editorTextFocus && (editorLangId == xml || editorLangId == mule-xml || editorLangId == dataweave || editorLangId == data-weave || editorLangId == dwl)"
       },
       {
         "command": "muleguard.ai.explainTransformation",
         "key": "ctrl+alt+m a",
         "mac": "cmd+alt+m a",
-        "when": "editorTextFocus && (editorLangId == dataweave || editorLangId == dwl || editorLangId == xml)"
+        "when": "editorTextFocus && (editorLangId == xml || editorLangId == mule-xml || editorLangId == dataweave || editorLangId == data-weave || editorLangId == dwl)"
       },
       {
         "command": "muleguard.ai.proposeFix",
@@ -324,7 +355,7 @@
         "command": "muleguard.visualizeFlow",
         "key": "ctrl+alt+m v",
         "mac": "cmd+alt+m v",
-        "when": "editorTextFocus && editorLangId == xml"
+        "when": "editorTextFocus && (editorLangId == xml || editorLangId == mule-xml)"
       },
       {
         "command": "muleguard.generateFlowDiagram",

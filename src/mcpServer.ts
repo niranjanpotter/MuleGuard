@@ -449,7 +449,7 @@ export class MuleGuardMcpHandler {
             capabilities: { tools: {} },
             serverInfo: {
               name: 'muleguard-mcp-readonly',
-              version: '1.1.1',
+              version: '1.1.2',
             },
           },
         };

@@ -6,12 +6,14 @@ import {
   configureAiProvider,
   explainContextWithAi,
   explainFindingWithAi,
+  explainSelectionWithAi,
   explainTransformationWithAi,
   extractDataWeaveContextAtCursor,
   proposeAiFixWithPreview,
   reviewSelectionWithAi,
   summarizeReviewWithAi,
   suggestMissingTestsWithAi,
+  testAiConnection,
 } from './ai/aiReviewService';
 import { runGenerateBadgeCommand } from './badgeGenerator';
 import { createBaseline, invalidateBaselineCache } from './baseline';
@@ -297,8 +299,10 @@ export function activate(context: vscode.ExtensionContext): void {
   const codeActionsDisposable = vscode.languages.registerCodeActionsProvider(
     [
       { language: 'xml' },
+      { language: 'mule-xml' },
       { pattern: '**/*.xml' },
       { language: 'dataweave' },
+      { language: 'data-weave' },
       { language: 'dwl' },
       { pattern: '**/*.dwl' },
     ],
@@ -611,6 +615,30 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   );
 
+  const aiTestConnectionDisposable = vscode.commands.registerCommand(
+    'muleguard.ai.testConnection',
+    async () => {
+      const res = await testAiConnection(context.secrets);
+      if (res.ok) {
+        void vscode.window.showInformationMessage(res.message);
+      } else {
+        void vscode.window.showErrorMessage(res.message);
+      }
+    }
+  );
+
+  const aiExplainSelectionDisposable = vscode.commands.registerCommand(
+    'muleguard.ai.explainSelection',
+    async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) {
+        void vscode.window.showInformationMessage('Open a Mule XML or DataWeave editor to explain.');
+        return;
+      }
+      await explainSelectionWithAi(editor.document, editor.selection, { secrets: context.secrets });
+    }
+  );
+
   const aiExplainFindingDisposable = vscode.commands.registerCommand(
     'muleguard.ai.explainFinding',
     async (arg?: { document?: vscode.TextDocument; diagnostic?: vscode.Diagnostic }) => {
@@ -790,7 +818,9 @@ export function activate(context: vscode.ExtensionContext): void {
     scanCommandDisposable,
     fixAllCommandDisposable,
     aiConfigureDisposable,
+    aiTestConnectionDisposable,
     aiReviewSelectionDisposable,
+    aiExplainSelectionDisposable,
     aiExplainFindingDisposable,
     aiExplainContextDisposable,
     aiExplainTransformDisposable,

@@ -181,6 +181,7 @@ export class DataWeaveHoverProvider implements vscode.HoverProvider {
 
 export const DATAWEAVE_SELECTOR: vscode.DocumentSelector = [
   { language: 'dataweave' },
+  { language: 'data-weave' },
   { language: 'dwl' },
   { pattern: '**/*.dwl' }
 ];

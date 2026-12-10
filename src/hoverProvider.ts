@@ -150,5 +150,6 @@ export class MuleGuardHoverProvider implements vscode.HoverProvider {
 
 export const MULE_XML_SELECTOR: vscode.DocumentSelector = [
   { language: 'xml' },
+  { language: 'mule-xml' },
   { pattern: '**/*.xml' }
 ];

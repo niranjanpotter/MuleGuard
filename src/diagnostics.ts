@@ -88,7 +88,9 @@ export function isEnabled(): boolean {
 
 export function isScannableXmlDocument(document: vscode.TextDocument): boolean {
   const isXml =
-    document.languageId === 'xml' || document.fileName.toLowerCase().endsWith('.xml');
+    document.languageId === 'xml' ||
+    document.languageId === 'mule-xml' ||
+    document.fileName.toLowerCase().endsWith('.xml');
   if (!isXml) {
     return false;
   }
@@ -103,6 +105,7 @@ export function isScannableXmlDocument(document: vscode.TextDocument): boolean {
 export function isScannableDwlDocument(document: vscode.TextDocument): boolean {
   const isDwl =
     document.languageId === 'dataweave' ||
+    document.languageId === 'data-weave' ||
     document.languageId === 'dwl' ||
     document.fileName.toLowerCase().endsWith('.dwl');
   if (!isDwl) {

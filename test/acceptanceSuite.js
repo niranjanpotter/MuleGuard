@@ -1494,7 +1494,112 @@ types:
     assert.strictEqual(unsafeCount, 2, `Expected both ../ and junction escapes to be rejected, got ${unsafeCount}`);
   });
 
-  console.log(`\nALL ${results.length}/17 ACCEPTANCE SCENARIOS PASSED!`);
+  // Scenario 18: ACB language modes (mule-xml, data-weave), AI synthetic connection test & explainSelection, and parent POM property resolution
+  await check('Scenario 18: ACB language modes, AI connection test, explainSelection & parent POM resolution', async () => {
+    const { isScannableXmlDocument, isScannableDwlDocument } = require('../out/diagnostics');
+    const { MULE_XML_SELECTOR } = require('../out/hoverProvider');
+    const { DATAWEAVE_SELECTOR } = require('../out/dataweaveHoverProvider');
+    const { testAiConnection, explainSelectionWithAi, extractFullTransformationContext } = require('../out/ai/aiReviewService');
+    const { parsePomXml } = require('../out/dependencyResolver');
+
+    // 1. ACB language modes
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8'));
+    const aiKb = pkg.contributes.keybindings.find((k) => k.command === 'muleguard.ai.explainContext');
+    const visKb = pkg.contributes.keybindings.find((k) => k.command === 'muleguard.visualizeFlow');
+    assert.ok(aiKb.when.includes('mule-xml') && aiKb.when.includes('data-weave'), 'Keybinding must include ACB language modes');
+    assert.ok(visKb.when.includes('mule-xml'), 'Visualizer keybinding must include mule-xml');
+    assert.ok(MULE_XML_SELECTOR.some((s) => s.language === 'mule-xml'));
+    assert.ok(DATAWEAVE_SELECTOR.some((s) => s.language === 'data-weave'));
+
+    const acbXmlDoc = makeVirtualDoc(path.join(os.tmpdir(), 'acb-flow.xml'), '<mule><flow name="f"><logger/></flow></mule>', 'mule-xml');
+    const acbDwlDoc = makeVirtualDoc(path.join(os.tmpdir(), 'acb-map.dwl'), '%dw 2.0\noutput application/json\n---\n{ a: 1 }', 'data-weave');
+    assert.strictEqual(isScannableXmlDocument(acbXmlDoc), true);
+    assert.strictEqual(isScannableDwlDocument(acbDwlDoc), true);
+    assert.strictEqual(extractFullTransformationContext(acbDwlDoc, new Position(0, 0)).resolved, true);
+
+    // 2. AI synthetic connection test (no project code, secret redaction on failure) & explainSelection
+    const fakeSecrets = {
+      _map: new Map(),
+      async get(k) { return this._map.get(k); },
+      async store(k, v) { this._map.set(k, v); },
+      async delete(k) { this._map.delete(k); },
+    };
+    mockState.configOverrides['ai.enabled'] = true;
+    const noKeyRes = await testAiConnection(fakeSecrets);
+    assert.strictEqual(noKeyRes.ok, false);
+    assert.ok(/SecretStorage/i.test(noKeyRes.message));
+
+    const synthOk = await testAiConnection(fakeSecrets, {
+      apiKeyOverride: 'SYNTH_API_KEY_12345',
+      transport: async (req) => {
+        assert.ok(req.userPrompt.includes('Synthetic MuleGuard connection test'));
+        assert.ok(!req.userPrompt.includes('acb-flow'));
+        return { text: 'OK', model: req.config.model };
+      },
+    });
+    assert.strictEqual(synthOk.ok, true);
+
+    const synthErr = await testAiConnection(fakeSecrets, {
+      apiKeyOverride: 'SYNTH_LEAK_GUARD_999',
+      transport: async () => {
+        throw new Error('Authentication failed with key SYNTH_LEAK_GUARD_999');
+      },
+    });
+    assert.strictEqual(synthErr.ok, false);
+    assert.ok(!synthErr.message.includes('SYNTH_LEAK_GUARD_999'), 'Connection test errors must redact API keys');
+
+    const selResp = await explainSelectionWithAi(
+      acbDwlDoc,
+      new Selection(3, 0, 3, 8),
+      {
+        apiKeyOverride: 'SYNTH_API_KEY_12345',
+        confirmRequest: async () => true,
+        transport: async (req) => ({
+          text: JSON.stringify({ summary: 'Maps field a', verifiedFacts: [], advisoryObservations: [], unresolvedDependencies: [] }),
+          model: req.config.model,
+        }),
+      }
+    );
+    assert.ok(selResp && selResp.summary === 'Maps field a');
+
+    // 3. Effective-POM local parent inheritance & property resolution
+    const pomWs = makeTempDir('mg-pom-parent-');
+    const childDir = path.join(pomWs, 'child-app');
+    fs.mkdirSync(childDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(pomWs, 'pom.xml'),
+      `<project>
+  <groupId>com.example</groupId>
+  <artifactId>parent-pom</artifactId>
+  <version>2.0.0</version>
+  <properties><shared.lib.ver>1.4.2</shared.lib.ver></properties>
+  <dependencyManagement>
+    <dependencies>
+      <dependency><groupId>com.example</groupId><artifactId>managed-lib</artifactId><version>\${shared.lib.ver}</version></dependency>
+    </dependencies>
+  </dependencyManagement>
+</project>`
+    );
+    const childPom = path.join(childDir, 'pom.xml');
+    fs.writeFileSync(
+      childPom,
+      `<project>
+  <parent><groupId>com.example</groupId><artifactId>parent-pom</artifactId><version>2.0.0</version><relativePath>../pom.xml</relativePath></parent>
+  <artifactId>child-app</artifactId>
+  <dependencies>
+    <dependency><groupId>\${project.groupId}</groupId><artifactId>managed-lib</artifactId><classifier>mule-plugin</classifier></dependency>
+    <dependency><groupId>com.example</groupId><artifactId>unres-lib</artifactId><version>\${missing.prop}</version></dependency>
+  </dependencies>
+</project>`
+    );
+    const parsedPom = parsePomXml(childPom);
+    const managed = parsedPom.dependencies.find((d) => d.artifactId === 'managed-lib');
+    const unres = parsedPom.dependencies.find((d) => d.artifactId === 'unres-lib');
+    assert.ok(managed && managed.groupId === 'com.example' && managed.version === '1.4.2' && managed.versionResolved === true);
+    assert.ok(unres && unres.versionResolved === false);
+  });
+
+  console.log(`\nALL ${results.length}/18 ACCEPTANCE SCENARIOS PASSED!`);
 }
 
 runAll()

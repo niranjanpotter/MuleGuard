@@ -304,7 +304,7 @@ export function buildReviewSarifJson(report: ReviewChangesReport): string {
         tool: {
           driver: {
             name: 'MuleGuard Review Changes',
-            version: '1.1.1',
+            version: '1.1.2',
             informationUri: 'https://github.com/niranjanpotter/MuleGuard',
           },
         },
